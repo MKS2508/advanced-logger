@@ -333,10 +333,16 @@ describe('subpath "./playground"', () => {
 // Subpath: ./node
 // ============================================================
 describe('subpath "./node"', () => {
-    it('module is empty (no Node-only utilities yet)', async () => {
+    it('exports the Node-only shutdown helpers', async () => {
         const mod = await import('../../src/node-module.js');
-        // node-module is reserved for future Node-only utilities (fs-backed
-        // rotation, file capture, etc.). It is intentionally empty.
-        expect(Object.keys(mod).length).toBe(0);
+        // node-module es el sitio de lo Node-only: el shutdown de un CLI
+        // (SIGINT/SIGTERM → drenar y salir con 130/143).
+        expect(Object.keys(mod).sort()).toEqual(['installShutdownHandlers', 'signalExitCode']);
+    });
+
+    it('does not leak the cross-runtime API into the Node subpath', async () => {
+        const mod = await import('../../src/node-module.js');
+        expect(mod).not.toHaveProperty('Logger');
+        expect(mod).not.toHaveProperty('THEME_PRESETS');
     });
 });
