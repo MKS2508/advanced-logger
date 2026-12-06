@@ -21,6 +21,7 @@ import type {
     SerializerFn,
     HookEvent,
     HookCallback,
+    HookLogEntry,
     MiddlewareFn,
     TransportTarget,
     TransportRecord,
@@ -1260,15 +1261,25 @@ export class Logger {
 
         // Await de los hooks beforeLog para que las redacciones / enriquecimientos
         // se reflejen en el mensaje emitido.
-        let processed;
-        try {
-            processed = await this.hookBridge.getHookManager().emit('beforeLog', hookEntry);
-        } catch (error) {
-            // El Hook manager ya dispara onError por su cuenta; cae a los
-            // valores pre-hook para que la llamada de log no se rompa.
-            // eslint-disable-next-line no-console
-            console.error('HookManager beforeLog failed:', error);
-            processed = hookEntry;
+        //
+        // Camino rápido: si NADIE escucha, no hay nada que deferir y la
+        // escritura puede ocurrir en el tick del caller. Sin esto, un
+        // `logger.info(...)` seguido de `process.exit()` perdía la línea:
+        // el `await` del hook emit retrasa el write un microtask, y el
+        // proceso se muere antes (medido: por un pipe, la salida no
+        // llegaba). Con hooks registrados el comportamiento sigue siendo
+        // el documentado (async, la mutación del mensaje se refleja).
+        let processed: HookLogEntry = hookEntry;
+        if (this.hookBridge.getHookManager().hasHooks('beforeLog')) {
+            try {
+                processed = await this.hookBridge.getHookManager().emit('beforeLog', hookEntry);
+            } catch (error) {
+                // El Hook manager ya dispara onError por su cuenta; cae a los
+                // valores pre-hook para que la llamada de log no se rompa.
+                // eslint-disable-next-line no-console
+                console.error('HookManager beforeLog failed:', error);
+                processed = hookEntry;
+            }
         }
         message = processed.message;
 

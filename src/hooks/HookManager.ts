@@ -485,6 +485,31 @@ export class HookManager implements IHookManager {
             middlewares: this.middlewares.length
         };
     }
+
+    /**
+     * ¿Hay algún hook registrado para este evento?
+     *
+     * Es la consulta que el Logger usa para decidir si el camino de
+     * emisión necesita `await`: si nadie escucha, no hay nada que
+     * deferir y la escritura puede ocurrir en el tick del caller —
+     * que es lo que evita que un `process.exit()` justo después se
+     * lleve la línea por delante (el caso de un CLI).
+     *
+     * Es O(1) y no asigna: está en el camino caliente de cada log.
+     *
+     * @param event - Evento a consultar.
+     * @returns `true` si hay al menos un hook registrado para el evento.
+     *
+     * @example
+     * ```ts
+     * if (!hooks.hasHooks('beforeLog')) {
+     *     // nadie escucha: despachar sin await
+     * }
+     * ```
+     */
+    hasHooks(event: HookEvent): boolean {
+        return (this.hooks.get(event)?.length ?? 0) > 0;
+    }
 }
 
 let _defaultHookManager: HookManager | null = null;
