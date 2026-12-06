@@ -279,11 +279,52 @@ process.on('SIGTERM', async () => {
 });
 ```
 
-- `flushTransports()` — vacía buffers pendientes sin cerrar transports.
-- `closeTransports()` — flush final + `close()` en cada transport (libera timers, sockets, file handles).
-- `cleanup()` — drain de transports + reset completo del Logger (útil para tests o reinicio en caliente).
+### Cuál usar
+
+| API | Qué hace | Cuándo |
+|-----|----------|--------|
+| `flushTransports()` | Vacía los buffers pendientes **sin cerrar** los transports. Los transports siguen abiertos: sus timers siguen vivos y pueden seguir escribiendo. | A mitad de vida, para forzar el envío de un batch sin jubilar el transport. |
+| `closeTransports()` | Flush final **+ `close()` en cada transport** (libera timers, sockets, file handles). Tras esto los transports quedan cerrados y no aceptan más writes. | Justo antes de dejar de usar los transports: el proceso se va y no vuelve. |
+| `cleanup()` | Drain de transports **+ reset completo del Logger** (verbosity, estilos, hooks, contexto). | Un proceso que se va (lo que hace el helper de [`./node`](./node.md)) o un test que quiere el logger como recién salido de fábrica. |
+
+Los tres se solapan en el "drain"; lo que los diferencia es **qué pasa con el resto del estado**: `flush` deja los transports vivos, `close` los apaga, `cleanup` además deja el Logger como nuevo.
 
 Los errores de `flush` / `close` (sync throw o Promise rejection) se capturan y se loguean por consola — nunca propagan al caller, para que un transport roto no rompa el shutdown.
+
+### La receta de un CLI
+
+Un CLI tiene dos finales distintos, y cada uno tiene su problema:
+
+**1. Salida abrupta (`process.exit()` justo después de un log).** El logger
+escribe por un pipeline asíncrono, así que los bytes salen del proceso un
+tick después de la llamada que los produjo. Desde **0.19.0**, si no hay
+hooks `beforeLog` registrados, la escritura ocurre **en el tick del
+caller**: el `process.exit()` ya no se lleva la línea por delante.
+
+```typescript
+import logger from '@mks2508/better-logger';
+
+logger.info('working…');   // escrito ya, no un tick después
+process.exit(0);           // la línea llega igual
+```
+
+Si **sí** hay un hook `beforeLog` (una redacción de PII, por ejemplo), el
+camino vuelve a ser async — porque el hook tiene que poder mutar el
+mensaje. En ese caso, drena antes de salir:
+
+```typescript
+await logger.cleanup();
+process.exit(0);
+```
+
+**2. Salida por señal (Ctrl-C, `kill`).** El proceso muere por el signal y
+hay que drenar antes. El helper de [`./node`](./node.md) lo hace:
+
+```typescript
+import { installShutdownHandlers } from '@mks2508/better-logger/node';
+
+installShutdownHandlers();   // SIGINT/SIGTERM → drenar y salir con 130/143
+```
 
 ## 🔗 Referencia API
 

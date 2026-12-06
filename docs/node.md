@@ -1,39 +1,41 @@
 ---
 layout: default
-title: Node (reserved)
+title: Node
 permalink: /node/
 ---
 
-# Node (reserved)
+# Node
 
-El subpath `@mks2508/better-logger/node` es un **namespace reservado** sin exports. Existe como plaza de aterrizaje para futuras features Node-only sin contaminar el bundle default (cross-runtime).
+El subpath `@mks2508/better-logger/node` es el sitio de lo **Node-only**: existe como plaza de aterrizaje para features que no pueden vivir en el bundle default (cross-runtime) sin contaminarlo.
 
 ## Estado actual
 
-`./node` no expone nada exportable: el archivo `src/node-module.ts` es un placeholder con solo docstring.
+Desde **0.19.0** `./node` expone el **shutdown de un CLI**:
 
 ```typescript
-// src/node-module.ts
-/**
- * Reserved namespace for Node-only utilities. Use the main entry
- * (`@mks2508/better-logger`) for cross-runtime APIs.
- */
+import { installShutdownHandlers, signalExitCode } from '@mks2508/better-logger/node';
+
+installShutdownHandlers();
+// SIGINT (Ctrl-C) / SIGTERM → drena el logger y sale con 130 / 143
 ```
 
-Cualquier intento de importar desde `./node` resuelve a un módulo vacío: TypeScript no marca error, runtime no expone símbolos. Esto es deliberado — el subpath está preparado pero todavía sin contenido.
+- `installShutdownHandlers(options?)` — conecta `SIGINT`/`SIGTERM` a un shutdown limpio: drena los transports (`logger.cleanup()` por defecto) y sale con el código que la shell espera para esa señal (128 + número de señal). `drain` y `exit` son inyectables, y devuelve una función que quita los handlers otra vez.
+- `signalExitCode(signal)` — el código de salida de una señal: 130 para `SIGINT`, 143 para `SIGTERM`.
+
+Por qué existe: el logger escribe por un pipeline asíncrono, así que los bytes salen del proceso un tick después de la llamada que los produjo. Un Ctrl-C durante una llamada larga mataba el proceso donde estaba y con él las líneas de log ya escritas. El helper drena antes de salir.
 
 ## Por que existe
 
 F6.2 (consolidación de bridges y dead-surface trim) eliminó los exports Node-específicos anteriores que no justificaban quedarse: helpers de `BufferWriter`, variantes de file capture que duplicaban `FileTransport`, etc. Lo que quedó se fusionó en `./transports` (`File`, `Http`, `Otlp`).
 
-`./node` queda como punto de entrada para lo que **venga después** y tenga sentido Node-only:
+`./node` es el punto de entrada para lo que **venga después** y tenga sentido Node-only:
 
 - File-based log capture con rotación `fs`-backed (`logrotate`-style streams).
 - Integración con `process.stdout`/`stderr` crudos para escenarios donde `console` está monkey-patched.
 - Pipes a `net.Socket` o `dgram` para log shipping sin HTTP.
 - Workers / `worker_threads` log routing.
 
-Mantener `./node` vacío es preferible a filtrar código Node en el bundle default — preserva el dual runtime (browser + Node) sin pagar peso extra en builds browser.
+Mantener lo Node-only aquí es preferible a filtrarlo en el bundle default — preserva el dual runtime (browser + Node) sin pagar peso extra en builds browser.
 
 ## Alternativas actuales
 

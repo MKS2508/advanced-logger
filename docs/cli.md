@@ -307,6 +307,52 @@ custom.registerCommand(new StatusCommand());
 await custom.processCommand('/status', logger);
 ```
 
+## Ciclo de vida de un CLI
+
+Un CLI tiene dos finales, y cada uno tiene su problema.
+
+### Salida abrupta: `process.exit()` justo después de un log
+
+El logger escribe por un pipeline asíncrono: los bytes salen del proceso un
+tick después de la llamada que los produjo. Antes de **0.19.0**, un
+`logger.info(...)` seguido de `process.exit()` se llevaba la línea por
+delante — medido: por un pipe, la salida no llegaba.
+
+Desde 0.19.0, si no hay hooks `beforeLog` registrados, la escritura ocurre
+**en el tick del caller**:
+
+```typescript
+import logger from '@mks2508/better-logger';
+
+logger.info('working…');   // escrito ya, no un tick después
+process.exit(0);           // la línea llega igual
+```
+
+Si **sí** hay un hook `beforeLog` (una redacción de PII, por ejemplo), el
+camino vuelve a ser async — el hook tiene que poder mutar el mensaje. En ese
+caso, drena antes de salir: `await logger.cleanup()`.
+
+### Salida por señal: Ctrl-C, `kill`
+
+El proceso muere por el signal y hay que drenar antes. El helper de
+[`./node`](./node.md) lo hace:
+
+```typescript
+import { installShutdownHandlers } from '@mks2508/better-logger/node';
+
+installShutdownHandlers();   // SIGINT/SIGTERM → drenar y salir con 130/143
+```
+
+### Los tres drenados
+
+| API | Qué hace | Cuándo |
+|-----|----------|--------|
+| `flushTransports()` | Vacía los buffers pendientes **sin cerrar** los transports. | A mitad de vida: forzar el envío de un batch sin jubilar el transport. |
+| `closeTransports()` | Flush final **+ `close()`** en cada transport (libera timers, sockets, file handles). | Justo antes de dejar de usar los transports. |
+| `cleanup()` | Drain **+ reset completo del Logger** (verbosity, estilos, hooks, contexto). | Un proceso que se va, o un test que quiere el logger como recién salido de fábrica. |
+
+Detalle en [`transports.md`](./transports.md#-flush-y-shutdown).
+
 ## Referencia API
 
 - Processor: [`CommandProcessor`](../docs/api/cli-module/README.md) — interfaz pública del dispatch
