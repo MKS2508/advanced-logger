@@ -128,6 +128,13 @@ El callback puede devolver un `Partial<HookLogEntry>`; el manager lo mergea
 sobre el entry actual antes de invocar al siguiente hook, así la cadena se
 comporta como una pipeline de transformaciones.
 
+El entry también lleva la identidad del run cuando hay contexto activo:
+`context` (los bindings del MDC, incluido el scope transitorio de
+`withContext`), `correlationId`, `traceId`, `spanId` y `traceparent`
+(`00-<traceId>-<spanId>-<flags>`, listo para inyectar en un header saliente).
+Esos campos sólo se calculan si hay hooks registrados; sin hooks no se paga
+nada por ellos.
+
 ## Ejemplo: métricas con `afterLog`
 
 ```typescript

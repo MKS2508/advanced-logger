@@ -14,6 +14,12 @@ export interface HookLogEntry {
     stackInfo?: StackInfo;
     correlationId?: string;
     context?: Record<string, unknown>;
+    /** Trace id del span o del run activo, si lo hay. */
+    traceId?: string;
+    /** Span id del span activo o del run, si lo hay. */
+    spanId?: string;
+    /** Contexto W3C serializado (`00-<traceId>-<spanId>-<flags>`), listo para un header. */
+    traceparent?: string;
     /**
      * Evento de hook de origen cuando se emite desde un path de fallo interno
      * (p.ej. error de flush en transport → dispara `onError` con `hookEvent: 'beforeLog'`).

@@ -1183,6 +1183,30 @@ export class Logger {
     }
 
     /**
+     * Campos de correlación que comparten hook entry y transport record.
+     * @internal
+     */
+    _correlationFields(): {
+        context: Record<string, unknown>;
+        correlationId: string | undefined;
+        traceId: string | undefined;
+        spanId: string | undefined;
+        traceparent: string | undefined;
+    } {
+        const active = getActiveSpan();
+        const identity = getTraceIdentity();
+        const traceId = active?.traceId ?? identity.traceId;
+        const spanId = active?.spanId ?? identity.spanId;
+        return {
+            context: this.logContext._getContextRecord(),
+            correlationId: traceId,
+            traceId,
+            spanId,
+            traceparent: traceId && spanId ? `00-${traceId}-${spanId}-${identity.traceFlags ?? '01'}` : undefined
+        };
+    }
+
+    /**
      * Construye y despacha un `TransportRecord` al {@link TransportManager}
      * (no-op si no hay transports registrados). Lo comparten todos los
      * caminos de log — `log()`, `success()` y los métodos visuales como
@@ -1303,13 +1327,19 @@ export class Logger {
         }
         const additionalArgs = serializedArgs.slice(1);
 
-        const hookEntry = {
+        const hasBefore = this.hookBridge.getHookManager().hasHooks('beforeLog');
+        const hasAfter = this.hookBridge.getHookManager().hasHooks('afterLog');
+        const hookEntry: HookLogEntry = {
             level,
             message,
             args: serializedArgs,
             timestamp,
             prefix,
-            stackInfo: stackInfo ?? undefined
+            stackInfo: stackInfo ?? undefined,
+            // El entry del hook lleva la misma identidad que el record: antes
+            // iba vacío y un hook no podía ni redactar por contexto ni leer el
+            // traceId. Sólo se paga si hay hooks registrados.
+            ...(hasBefore || hasAfter ? this._correlationFields() : {})
         };
 
         // Await de los hooks beforeLog para que las redacciones / enriquecimientos
@@ -1323,7 +1353,7 @@ export class Logger {
         // llegaba). Con hooks registrados el comportamiento sigue siendo
         // el documentado (async, la mutación del mensaje se refleja).
         let processed: HookLogEntry = hookEntry;
-        if (this.hookBridge.getHookManager().hasHooks('beforeLog')) {
+        if (hasBefore) {
             try {
                 processed = await this.hookBridge.getHookManager().emit('beforeLog', hookEntry);
             } catch (error) {
