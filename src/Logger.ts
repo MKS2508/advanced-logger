@@ -79,6 +79,7 @@ import type { CLILogLevel, ISpinnerHandle, IBoxOptions, ITableOptions } from './
 
 // Bridge imports
 import { createLogContext, type LogContext } from './context/LogContext.js';
+import { getRunContext, getTraceIdentity, runInContext } from './context/RunContext.js';
 import { createTransportBridge, type TransportBridge } from './transports/TransportBridge.js';
 import {
     getActiveSpan,
@@ -445,6 +446,49 @@ export class Logger {
     }
 
     /**
+     * Entra en un scope con un contexto W3C `traceparent` recibido de fuera
+     * (de otro servicio, de un mensaje, de un test). El run adopta ese
+     * `traceId` y ese `parent-id`: los spans que se abran dentro cuelgan de él
+     * y los logs llevan su identidad. Si el header no es válido, `fn` corre
+     * sin contexto.
+     *
+     * @param traceparent - Header W3C: `00-<32 hex traceId>-<16 hex parentId>-<flags>`
+     * @param fn - Trabajo a ejecutar dentro del run
+     * @returns El valor de retorno de `fn`
+     *
+     * @example
+     * logger.withTraceparent(req.headers['traceparent'], () => handle(req));
+     */
+    withTraceparent<R>(traceparent: string, fn: () => R): R {
+        const match = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})(?:-.*)?$/i.exec(traceparent.trim());
+        const allZero = (hex: string) => /^0+$/.test(hex);
+        if (!match || allZero(match[2]!) || allZero(match[3]!)) {
+            return fn();
+        }
+        const [, , traceId, parentSpanId, flags] = match;
+        const current = getRunContext();
+        return runInContext(
+            { ...current, mdc: current?.mdc ?? {}, traceId, parentSpanId, traceFlags: flags },
+            fn
+        );
+    }
+
+    /**
+     * El `traceparent` W3C del contexto actual, listo para inyectar en un
+     * header saliente. `undefined` si el run no tiene identidad de traza.
+     *
+     * @returns `00-<traceId>-<spanId>-<flags>` o `undefined`
+     */
+    traceparent(): string | undefined {
+        const active = getActiveSpan();
+        const identity = getTraceIdentity();
+        const traceId = active?.traceId ?? identity.traceId;
+        const spanId = active?.spanId ?? identity.spanId;
+        if (!traceId || !spanId) return undefined;
+        return `00-${traceId}-${spanId}-${identity.traceFlags ?? '01'}`;
+    }
+
+    /**
      * Devuelve una copia inmutable de este logger con el contexto extra bound.
      * Las llamadas futuras sobre el child emiten con el contexto mergueado,
      * sin mutar al parent — el patrón canónico de MDC.
@@ -460,9 +504,10 @@ export class Logger {
      */
     child(extra: Record<string, unknown>): Logger {
         // LogContext.child() crea el child Logger vía factory y captura el
-        // snapshot de _getContextRecord() del parent (contexto parent + ALS)
-        // en __parentSnapshot sobre el child. Aquí lo recogemos y lo
-        // asignamos a _parentContextRecord, y luego fijamos los _bindings del child.
+        // snapshot del contexto del parent en __parentSnapshot. El child
+        // COMPARTE transports, hooks y serializers del parent: un child es un
+        // contexto, no un logger nuevo sin salidas (antes los logs del child
+        // no llegaban a ningún transport del padre).
         const childLogger = this.logContext.child(extra) as unknown as Logger;
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const snapshot = (childLogger as any)['__parentSnapshot'] as Record<string, unknown> | undefined;
@@ -470,6 +515,9 @@ export class Logger {
         (childLogger as any)._parentContextRecord = snapshot ?? {};
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         (childLogger as any)._bindings = extra;
+        childLogger.transportBridge = this.transportBridge;
+        childLogger.hookBridge = this.hookBridge;
+        childLogger.serializerBridge = this.serializerBridge;
         return childLogger;
     }
 
@@ -482,6 +530,10 @@ export class Logger {
      */
     clearContext(): this {
         this.logContext.clearContext();
+        // También los bindings propios: "drop all bound keys" incluye los que
+        // puso child(), que antes sobrevivían al clear.
+        this._bindings = {};
+        this._parentContextRecord = {};
         return this;
     }
 
@@ -516,7 +568,6 @@ export class Logger {
      */
     setResource(resource: Partial<ILogResourceRef>): this {
         this.logContext.setResource(resource);
-        return this;
         return this;
     }
 
@@ -1127,6 +1178,13 @@ export class Logger {
      */
     protected _dispatchTag: string | undefined;
 
+    /**
+     * Attributes que el siguiente `TransportRecord` emitido por `log()`
+     * mergea en `record.attributes`. Lo fija `fault()` antes de delegar.
+     * @internal
+     */
+    protected _pendingAttributes: Record<string, string | number | boolean> | undefined;
+
     /** @internal Expone el contexto base mergueado (sin ALS) a la closure de la child factory de LogContext. */
     _captureMergedContext(): Record<string, unknown> {
         // Devuelve el contexto base sin ALS — ALS es transitorio y no debe
@@ -1136,6 +1194,30 @@ export class Logger {
             merged = { ...merged, ...this._bindings };
         }
         return merged;
+    }
+
+    /**
+     * Campos de correlación que comparten hook entry y transport record.
+     * @internal
+     */
+    _correlationFields(): {
+        context: Record<string, unknown>;
+        correlationId: string | undefined;
+        traceId: string | undefined;
+        spanId: string | undefined;
+        traceparent: string | undefined;
+    } {
+        const active = getActiveSpan();
+        const identity = getTraceIdentity();
+        const traceId = active?.traceId ?? identity.traceId;
+        const spanId = active?.spanId ?? identity.spanId;
+        return {
+            context: this.logContext._getContextRecord(),
+            correlationId: traceId,
+            traceId,
+            spanId,
+            traceparent: traceId && spanId ? `00-${traceId}-${spanId}-${identity.traceFlags ?? '01'}` : undefined
+        };
     }
 
     /**
@@ -1185,17 +1267,43 @@ export class Logger {
             ...extra
         };
 
-        // Correlación log→span: si hay un span activo en el ALS del módulo,
-        // el record hereda su traceId/spanId (los campos ya existían en
-        // TransportRecord; ahora se pueblan → correlación gratis en backends).
+        // Correlación log→span: si hay un span activo en el store del run,
+        // el record hereda su traceId/spanId; si no, hereda la identidad del
+        // run (traceparent entrante). El logger no genera ids aquí.
         const activeSpan = getActiveSpan();
-        if (activeSpan && !record.traceId) {
-            record.traceId = activeSpan.traceId;
-            record.spanId = activeSpan.spanId;
+        const identity = getTraceIdentity();
+        if (!record.traceId) record.traceId = activeSpan?.traceId ?? identity.traceId;
+        if (!record.spanId) record.spanId = activeSpan?.spanId ?? identity.spanId;
+        if (record.traceId && record.spanId) {
+            record.traceparent = `00-${record.traceId}-${record.spanId}-${identity.traceFlags ?? '01'}`;
+        }
+        // Id de la operación: lo crea quien dispara el run y viaja en el MDC;
+        // el logger sólo lo copia (no inventa ids de run).
+        const runMdc = getRunContext()?.mdc;
+        const operationId = typeof runMdc?.['operationId'] === 'string'
+            ? runMdc['operationId']
+            : typeof runMdc?.['runId'] === 'string' ? runMdc['runId'] : undefined;
+        if (operationId) record.operationId = operationId;
+
+        if (this._pendingAttributes) {
+            record.attributes = { ...record.attributes, ...this._pendingAttributes };
+            this._pendingAttributes = undefined;
         }
 
         // Fire-and-forget vía bridge — nunca rompe el path de log sincrónico.
         this.transportBridge.writeRecord(record);
+    }
+
+    /**
+     * Captura la ubicación del caller sólo donde paga: `error`/`critical`.
+     * Capturarla en cada línea costaba 2,24× (D12); `enableStackTrace` sigue
+     * siendo el switch maestro.
+     * @internal
+     */
+    private captureStack(level: LogLevel): StackInfo | null {
+        if (!this.config.enableStackTrace) return null;
+        if (level !== 'error' && level !== 'critical') return null;
+        return parseStackTrace();
     }
 
     /**
@@ -1229,7 +1337,12 @@ export class Logger {
      *
      */
     protected async log(level: LogLevel, ...args: unknown[]): Promise<void> {
-        if (!this.shouldLog(level)) return;
+        if (!this.shouldLog(level)) {
+            // No dejar estado de dispatch pegado para el siguiente log.
+            this._dispatchTag = undefined;
+            this._pendingAttributes = undefined;
+            return;
+        }
 
         // Comprueba _dispatchTag ANTES de procesar los args para que el tag
         // NO termine en additionalArgs. success() lo fija en vez de pasar
@@ -1237,26 +1350,46 @@ export class Logger {
         const dispatchTag = this._dispatchTag;
         this._dispatchTag = undefined;
 
-        const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
+        const stackInfo = this.captureStack(level);
         const prefix = this.getEffectivePrefix();
         const timestamp = formatTimestamp();
 
         const serializedArgs = args.map(arg => this.serializerBridge.getSerializerRegistry().serialize(arg));
 
-        let message = serializedArgs.length > 0 ? String(serializedArgs[0]) : '';
+        // El primer argumento no-string (Error, objeto, Fault) no se aplana a
+        // "[object Object]" ni se pierde: se describe legible Y se mantiene
+        // como argumento extra para que consola y transports conserven el
+        // objeto entero.
+        let message: string;
+        let additionalArgs: unknown[];
+        if (serializedArgs.length === 0) {
+            message = '';
+            additionalArgs = [];
+        } else if (typeof serializedArgs[0] === 'string') {
+            message = serializedArgs[0];
+            additionalArgs = serializedArgs.slice(1);
+        } else {
+            message = describeLogValue(serializedArgs[0]);
+            additionalArgs = serializedArgs;
+        }
         if (this.badgeList.length > 0 && this.displaySettings.showBadges) {
             const badgePrefix = this.badgeList.map(b => `[${b}]`).join('');
             message = badgePrefix + ' ' + message;
         }
-        const additionalArgs = serializedArgs.slice(1);
 
-        const hookEntry = {
+        const hasBefore = this.hookBridge.getHookManager().hasHooks('beforeLog');
+        const hasAfter = this.hookBridge.getHookManager().hasHooks('afterLog');
+        const hookEntry: HookLogEntry = {
             level,
             message,
             args: serializedArgs,
             timestamp,
             prefix,
-            stackInfo: stackInfo ?? undefined
+            stackInfo: stackInfo ?? undefined,
+            // El entry del hook lleva la misma identidad que el record: antes
+            // iba vacío y un hook no podía ni redactar por contexto ni leer el
+            // traceId. Sólo se paga si hay hooks registrados.
+            ...(hasBefore || hasAfter ? this._correlationFields() : {})
         };
 
         // Await de los hooks beforeLog para que las redacciones / enriquecimientos
@@ -1270,7 +1403,7 @@ export class Logger {
         // llegaba). Con hooks registrados el comportamiento sigue siendo
         // el documentado (async, la mutación del mensaje se refleja).
         let processed: HookLogEntry = hookEntry;
-        if (this.hookBridge.getHookManager().hasHooks('beforeLog')) {
+        if (hasBefore) {
             try {
                 processed = await this.hookBridge.getHookManager().emit('beforeLog', hookEntry);
             } catch (error) {
@@ -1283,7 +1416,7 @@ export class Logger {
         }
         message = processed.message;
 
-        const [format, ...styles] = createStyledOutput(
+        const [rendered, ...styles] = createStyledOutput(
             level,
             this.styleManager.getStyles(),
             prefix,
@@ -1293,6 +1426,15 @@ export class Logger {
             this._activePreset as LogStyles | undefined,
             this._activePresetName
         );
+        // success() ya no renderiza y luego re-loguea (doble línea y doble
+        // handler): marca el tag y este único camino aplica su estilo.
+        let format = rendered;
+        if (dispatchTag === 'success') {
+            const successStyle = this.styleManager.getStyles().success;
+            const emoji = successStyle?.emoji ?? '✅';
+            const label = successStyle?.label ?? 'SUCCESS';
+            format = format.replace(/ℹ️ INFO/, `${emoji} ${label}`);
+        }
 
         const groupIndent = '  '.repeat(this.groupDepth);
         const finalFormat = groupIndent + format;
@@ -1344,7 +1486,12 @@ export class Logger {
      * @see {@link logWithBindingsAndTag} para la variante con `tag`
      */
     logWithBindings(bindings: Bindings, level: LogLevel, ...args: unknown[]): Promise<void> {
-        if (!this.shouldLog(level)) return Promise.resolve();
+        if (!this.shouldLog(level)) {
+            // No dejar el tag/attributes de un dispatch filtrado para el próximo log.
+            this._dispatchTag = undefined;
+            this._pendingAttributes = undefined;
+            return Promise.resolve();
+        }
 
         let prefix = '';
         const colorCapability = getColorCapability();
@@ -1438,6 +1585,39 @@ export class Logger {
     }
 
     /**
+     * Loguea un fallo estructurado SIN aplanarlo: acepta cualquier objeto con
+     * `code`/`message` (el `Fault` de no-throw encaja por forma) y conserva
+     * `cause` y `data` como attributes, además de la línea legible
+     * `<code>: <message>`.
+     *
+     * A diferencia de `logger.error(String(f))` o `logger.error(f.message)`,
+     * la cadena de causas no se pierde.
+     *
+     * @param f - Fallo con forma estructural (`Fault` de no-throw entra sin importarlo)
+     * @param args - Datos extra que se loguean detrás
+     * @returns Promesa del dispatch
+     *
+     * @example
+     * logger.fault(result.error);            // "order.missing: no order"
+     */
+    fault(f: FaultLike, ...args: unknown[]): Promise<void> {
+        const attrs: Record<string, string | number | boolean> = { 'error.code': f.code };
+        if (f.message) attrs['error.message'] = f.message;
+        if (f.data !== undefined) attrs['error.data'] = safeJson(f.data);
+        let cause: FaultLike | undefined = asFaultLike(f.cause);
+        let depth = 0;
+        while (cause && depth < 5) {
+            attrs[`error.cause.${depth}.code`] = cause.code;
+            if (cause.message) attrs[`error.cause.${depth}.message`] = cause.message;
+            if (cause.data !== undefined) attrs[`error.cause.${depth}.data`] = safeJson(cause.data);
+            cause = asFaultLike(cause.cause);
+            depth++;
+        }
+        this._pendingAttributes = attrs;
+        return this.log('error', `${f.code}: ${f.message}`, ...args);
+    }
+
+    /**
      * Registra mensajes de éxito. Mapeado internamente a nivel `info` con
      * styling de success y `record.tag = 'success'` para que los transports
      * puedan distinguirlo (sin perder info semantics para filtering).
@@ -1452,77 +1632,11 @@ export class Logger {
      */
     async success(...args: unknown[]): Promise<void> {
         if (!this.shouldLog('info')) return;
-
-        const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
-        const prefix = this.getEffectivePrefix();
-        const timestamp = formatTimestamp();
-        const serializedArgs = args.map(arg => this.serializerBridge.getSerializerRegistry().serialize(arg));
-        let message = serializedArgs.length > 0 ? String(serializedArgs[0]) : '';
-        if (this.badgeList.length > 0 && this.displaySettings.showBadges) {
-            const badgePrefix = this.badgeList.map(b => `[${b}]`).join('');
-            message = badgePrefix + ' ' + message;
-        }
-        const additionalArgs = serializedArgs.slice(1);
-
-        const hookEntry = {
-            level: 'info' as LogLevel,
-            message,
-            args: serializedArgs,
-            timestamp,
-            prefix,
-            stackInfo: stackInfo ?? undefined
-        };
-
-        // Await de beforeLog para que las redacciones se propaguen (match con log())
-        try {
-            const processed = await this.hookBridge.getHookManager().emit('beforeLog', hookEntry);
-            message = processed.message;
-        } catch {
-            // El Hook manager ya disparó onError
-        }
-
-        const [format, ...styles] = createStyledOutput(
-            'info',
-            this.styleManager.getStyles(),
-            prefix,
-            message,
-            this.displaySettings.showLocation ? stackInfo : null,
-            this.config.autoDetectTheme,
-            this._activePreset as LogStyles | undefined,
-            this._activePresetName
-        );
-
-        const successStyle = this.styleManager.getStyles().success;
-        const emoji = successStyle?.emoji ?? '✅';
-        const label = successStyle?.label ?? 'SUCCESS';
-        const successFormat = format.replace(/ℹ️ INFO/, `${emoji} ${label}`);
-
-        const groupIndent = '  '.repeat(this.groupDepth);
-        const finalFormat = groupIndent + successFormat;
-
-        this.writeOutput(finalFormat, 'info', styles, additionalArgs);
-
-        const metadata: LogMetadata = {
-            timestamp,
-            level: 'info',
-            prefix,
-            stackInfo: stackInfo ?? undefined
-        };
-        this.handlers.forEach(handler => {
-            try {
-                handler.handle('info', message, args, metadata);
-            } catch (error) {
-                // eslint-disable-next-line no-console
-                console.error('Log handler failed:', error);
-            }
-        });
-
-        // Fija _dispatchTag para que log() despache con el tag.
-        // 'success' NO se pasa como arg (evita que aparezca en additionalArgs).
+        // Un solo camino: marca el tag y deja que log() renderice, llame a
+        // los handlers y despache UNA vez. Antes success() hacía todo eso y
+        // además re-logueaba: dos líneas de consola y dos handlers por llamada.
         this._dispatchTag = 'success';
         await this.log('info', ...args);
-
-        this.hookBridge.getHookManager().emit('afterLog', hookEntry).catch(() => {});
     }
 
     /**
@@ -1536,8 +1650,8 @@ export class Logger {
      * logger.trace('Variables intermedias:', { a, b, c });
      *
      */
-    trace(...args: unknown[]): void {
-        this.log('trace', ...args);
+    trace(...args: unknown[]): Promise<void> {
+        return this.log('trace', ...args);
     }
 
     /**
@@ -1734,10 +1848,10 @@ export class Logger {
         }
 
         const message = `table:${Array.isArray(data) ? `${data.length} rows` : 'data'}`;
-        const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
+        const stackInfo = this.captureStack('info');
         this.dispatchToTransports('info', message, prefix, stackInfo, {
             attributes: {
-                ...this.logContext._getContextRecord(),
+                ...toLogAttributes(this.logContext._getContextRecord()),
                 'logger.visual': 'table',
                 'logger.data': JSON.stringify(data).slice(0, 4096),
                 ...(columns ? { 'logger.columns': columns.join(',') } : {})
@@ -1783,10 +1897,10 @@ export class Logger {
 
         // Emite un record sintético de info que marca el boundary del group
         const prefix = this.getEffectivePrefix();
-        const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
+        const stackInfo = this.captureStack('info');
         this.dispatchToTransports('info', `group:start:${label}`, prefix, stackInfo, {
             attributes: {
-                ...this.logContext._getContextRecord(),
+                ...toLogAttributes(this.logContext._getContextRecord()),
                 'logger.visual': 'groupStart',
                 'logger.group.label': label,
                 'logger.group.collapsed': collapsed,
@@ -1813,10 +1927,10 @@ export class Logger {
                 console.groupEnd();
             }
             const prefix = this.getEffectivePrefix();
-            const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
+            const stackInfo = this.captureStack('info');
             this.dispatchToTransports('info', 'group:end', prefix, stackInfo, {
                 attributes: {
-                    ...this.logContext._getContextRecord(),
+                    ...toLogAttributes(this.logContext._getContextRecord()),
                     'logger.visual': 'groupEnd',
                     'logger.group.depth': this.groupDepth
                 }
@@ -1877,11 +1991,11 @@ export class Logger {
         this.writeOutput(format, 'info', [timerStyle], []);
 
         const prefix = this.getEffectivePrefix();
-        const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
+        const stackInfo = this.captureStack('info');
         this.dispatchToTransports('info', `timer:${label}`, prefix, stackInfo, {
             tag: 'success',
             attributes: {
-                ...this.logContext._getContextRecord(),
+                ...toLogAttributes(this.logContext._getContextRecord()),
                 'logger.visual': 'timer',
                 'logger.timer.label': label,
                 'logger.timer.elapsedMs': elapsed
@@ -1950,10 +2064,10 @@ export class Logger {
         this.writeOutput(`%c${message}`, 'info', [svgStyle], []);
 
         const prefix = this.getEffectivePrefix();
-        const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
+        const stackInfo = this.captureStack('info');
         this.dispatchToTransports('info', `svg:${message}`, prefix, stackInfo, {
             attributes: {
-                ...this.logContext._getContextRecord(),
+                ...toLogAttributes(this.logContext._getContextRecord()),
                 'logger.visual': 'svg',
                 'logger.svg.width': width,
                 'logger.svg.height': height
@@ -2006,10 +2120,10 @@ export class Logger {
         this.writeOutput(`%c${message}`, 'info', [animatedStyle], []);
 
         const prefix = this.getEffectivePrefix();
-        const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
+        const stackInfo = this.captureStack('info');
         this.dispatchToTransports('info', `animated:${message}`, prefix, stackInfo, {
             attributes: {
-                ...this.logContext._getContextRecord(),
+                ...toLogAttributes(this.logContext._getContextRecord()),
                 'logger.visual': 'animated',
                 'logger.animation.durationSec': duration
             }
@@ -2333,6 +2447,56 @@ function toAttributeValue(value: unknown): LogAttributeValue | undefined {
     }
 }
 
+/** JSON que nunca lanza (para attributes de fallo). */
+function safeJson(value: unknown): string {
+    try {
+        return JSON.stringify(value) ?? String(value);
+    } catch {
+        return '[unserializable]';
+    }
+}
+
+/**
+ * Vista ESTRUCTURAL de un fallo: lo que el logger necesita para no aplanarlo,
+ * sin depender de no-throw. El `Fault` de `@mks2508/no-throw` encaja aquí por
+ * forma (`code`, `message`, `data?`, `cause?`).
+ */
+export interface FaultLike {
+    readonly code: string;
+    readonly message: string;
+    readonly data?: unknown;
+    readonly cause?: unknown;
+}
+
+/** Estrecha un `cause` desconocido a la vista estructural, si lo es. */
+function asFaultLike(value: unknown): FaultLike | undefined {
+    if (typeof value !== 'object' || value === null) return undefined;
+    const v = value as Record<string, unknown>;
+    return typeof v['code'] === 'string' && typeof v['message'] === 'string'
+        ? value as FaultLike
+        : undefined;
+}
+
+/**
+ * Describe un valor para la primera línea del log sin aplanarlo a ciegas:
+ * un fallo se lee `code: message`, un error `name: message`, y un objeto se
+ * corta a 512 chars de JSON en vez de imprimir `[object Object]`.
+ */
+function describeLogValue(value: unknown): string {
+    if (value === null || value === undefined) return String(value);
+    if (typeof value !== 'object') return String(value);
+    const v = value as Record<string, unknown>;
+    if (typeof v['code'] === 'string' && typeof v['message'] === 'string') {
+        return `${v['code']}: ${v['message']}`;
+    }
+    if (typeof v['message'] === 'string') {
+        const name = typeof v['name'] === 'string' ? v['name'] : 'Error';
+        return `${name}: ${v['message']}`;
+    }
+    const json = safeJson(value);
+    return json.length > 512 ? `${json.slice(0, 512)}…` : json;
+}
+
 /**
  * Resuelve los argumentos del overload `span(name, fn?)` /
  * `span(name, attributes, fn)` a `{ attributes, fn }`.
@@ -2370,6 +2534,10 @@ export const time = (label: string) => getDefaultLogger().time(label);
 export const timeEnd = (label: string) => getDefaultLogger().timeEnd(label);
 export const event = (name: string, attributes?: SpanAttributes): void =>
     getDefaultLogger().event(name, attributes);
+export const withTraceparent = <R>(traceparent: string, fn: () => R): R =>
+    getDefaultLogger().withTraceparent(traceparent, fn);
+export const traceparent = (): string | undefined => getDefaultLogger().traceparent();
+export const fault = (f: FaultLike, ...args: unknown[]) => getDefaultLogger().fault(f, ...args);
 export const startSpan = (name: string, attributes?: SpanAttributes): Span =>
     getDefaultLogger().startSpan(name, attributes);
 export function span<T>(name: string, fn: (s: Span) => T | Promise<T>): Promise<T>;

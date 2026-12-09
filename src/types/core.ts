@@ -192,6 +192,8 @@ export interface LoggerConfig {
     enableColors: boolean;
     enableTimestamps: boolean;
     enableStackTrace: boolean;
+    // Nota: con `true` la ubicación del caller sólo se captura en
+    // `error`/`critical`. Capturarla en cada línea costaba 2,24× (D12).
     theme?: ThemeVariant;
     bannerType?: BannerType;
     bufferSize?: number;

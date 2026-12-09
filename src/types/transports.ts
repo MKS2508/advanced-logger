@@ -86,6 +86,10 @@ export interface TransportRecord {
     traceId?: string;
     /** Span id hex de 16 chars (OTel), cuando hay correlación con un span activo. */
     spanId?: string;
+    /** Contexto W3C serializado (`00-<traceId>-<spanId>-<flags>`) para propagarlo a otros servicios. */
+    traceparent?: string;
+    /** Id de la operación/run del contexto, si el MDC lo trae (`operationId` o `runId`). */
+    operationId?: string;
     /** Atributos estructurados (requestId, userId, tags custom). */
     attributes?: ILogAttributes;
     /** Recurso a nivel de log (sobreescribe el resource del transport). */

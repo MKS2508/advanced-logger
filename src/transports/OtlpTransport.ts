@@ -5,6 +5,7 @@ import type {
     ILogResource
 } from '../types/index.js';
 import { LOG_LEVEL_TO_SEVERITY_NUMBER } from '../types/index.js';
+import { PACKAGE_VERSION } from '../constants.js';
 import { HttpTransport, type HttpTransportOptions } from './HttpTransport.js';
 
 /**
@@ -188,7 +189,7 @@ export class OtlpTransport extends HttpTransport {
                         {
                             scope: {
                                 name: 'better-logger',
-                                version: '5.1.0'
+                                version: PACKAGE_VERSION
                             },
                             logRecords: records.map(r => this.toLogRecord(r))
                         }
@@ -241,8 +242,8 @@ export class OtlpTransport extends HttpTransport {
             base.attributes = attributes;
         }
 
-        if (record.traceId) base.traceId = record.traceId;
-        if (record.spanId) base.spanId = record.spanId;
+        if (record.traceId && /^[0-9a-f]{32}$/.test(record.traceId)) base.traceId = record.traceId;
+        if (record.spanId && /^[0-9a-f]{16}$/.test(record.spanId)) base.spanId = record.spanId;
 
         return base;
     }
@@ -287,6 +288,9 @@ function collectAttributes(record: TransportRecord): Array<{ key: string; value:
     }
     if (record.tag) {
         out.push({ key: 'logger.tag', value: { stringValue: record.tag } });
+    }
+    if (record.operationId) {
+        out.push({ key: 'operation.id', value: { stringValue: record.operationId } });
     }
     if (record.location) {
         out.push({ key: 'code.filepath', value: { stringValue: record.location.file } });
