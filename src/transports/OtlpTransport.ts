@@ -288,6 +288,9 @@ function collectAttributes(record: TransportRecord): Array<{ key: string; value:
     if (record.tag) {
         out.push({ key: 'logger.tag', value: { stringValue: record.tag } });
     }
+    if (record.operationId) {
+        out.push({ key: 'operation.id', value: { stringValue: record.operationId } });
+    }
     if (record.location) {
         out.push({ key: 'code.filepath', value: { stringValue: record.location.file } });
         out.push({ key: 'code.lineno', value: { intValue: record.location.line } });

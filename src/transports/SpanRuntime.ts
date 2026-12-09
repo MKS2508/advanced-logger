@@ -7,10 +7,11 @@
  * a los log records, enrutados por kind (`accepts`).
  *
  * Tres responsabilidades:
- *   - **ALS singleton del módulo**: un único `AsyncLocalStorage<SpanRecord>`
- *     compartido por TODAS las instancias de Logger — "qué instancia lleva el
- *     span" es ambiguo con MDC por-instancia, el span activo es una propiedad
- *     del call stack, no del logger.
+ *   - **Store único del paquete**: el span activo vive en el mismo
+ *     `AsyncLocalStorage` que el MDC y la identidad del run
+ *     (`context/RunContext.ts`) — "qué instancia lleva el span" es ambiguo con
+ *     MDC por-instancia, el span activo es una propiedad del call stack, no
+ *     del logger.
  *   - **Generación de ids** conforme a W3C Trace Context (traceId 16 bytes →
  *     32 hex, spanId 8 bytes → 16 hex) vía `crypto.getRandomValues`.
  *   - **Leak-safety**: registry de spans abiertos; en flush/shutdown se
@@ -18,49 +19,19 @@
  */
 
 import type { Span, SpanAttributes, SpanRecord } from '../types/index.js';
-import { resolveAsyncLocalStorage, type AsyncLocalStorageLike } from '../utils/asyncLocalStorage.js';
-
-/**
- * Forma mínima del `AsyncLocalStorage` de `node:async_hooks` que usa el
- * runtime. Undefined en browser sin polyfill.
- */
-type SpanALS = AsyncLocalStorageLike<SpanRecord>;
-
-/**
- * ALS singleton del módulo — compartido por todas las instancias de Logger.
- *
- * Resolución por capas (global → `process.getBuiltinModule` → `require`,
- * undefined en browser) delegada al helper compartido
- * {@link resolveAsyncLocalStorage} — ver su doc para el detalle de capas.
- * `context/LogContext.ts` usa el mismo helper para su ALS de MDC.
- *
- * Se crea lazy en el primer `runWithActiveSpan`: cargar `node:async_hooks`
- * cuesta ~2,2 MB de RSS en bun, y `getActiveSpan` se consulta en cada
- * dispatch de log — resolverlo al importar se lo cobraría a todo proceso
- * que loguea, use spans o no.
- */
-let activeSpanStore: SpanALS | undefined;
-let spanStoreActivated = false;
-
-function activateSpanStore(): SpanALS | undefined {
-    if (!spanStoreActivated) {
-        spanStoreActivated = true;
-        activeSpanStore = resolveAsyncLocalStorage<SpanRecord>();
-    }
-    return activeSpanStore;
-}
+import { getActiveSpanFromContext, getRunContext, runWithSpan } from '../context/RunContext.js';
 
 /**
  * Span activo en el call stack corriente (dentro de `span(fn)`), si lo hay.
  * Lo consumen la correlación log→span (`TransportRecord.traceId/spanId`) y la
  * resolución de `parentSpanId` en spans hijos.
  *
- * Sin `run()` previo el store estaría vacío igual, así que el guard por
- * flag es observable-identico a consultar el ALS real.
+ * El store es el ÚNICO del paquete (`context/RunContext.ts`), compartido con
+ * el MDC: un span abierto dentro de un `withContext` conserva los bindings y
+ * viceversa.
  */
 export function getActiveSpan(): SpanRecord | undefined {
-    if (!spanStoreActivated) return undefined;
-    return activeSpanStore?.getStore();
+    return getActiveSpanFromContext();
 }
 
 /**
@@ -68,8 +39,7 @@ export function getActiveSpan(): SpanRecord | undefined {
  * ejecuta `fn` directamente — sin correlación pero funcional.
  */
 export function runWithActiveSpan<R>(record: SpanRecord, fn: () => R): R {
-    const store = activateSpanStore();
-    return store ? store.run(record, fn) : fn();
+    return runWithSpan(record, fn);
 }
 
 /** Nanosegundos Unix actuales como string decimal (formato OTLP). */
@@ -149,17 +119,22 @@ export function createSpan(
     onEnd: (record: SpanRecord) => void
 ): { record: SpanRecord; span: Span } {
     const parent = getActiveSpan();
+    // Los ids se RECIBEN del run si ya existen (traceparent entrante o span
+    // padre): el logger no inventa una traza nueva cuando alguien ya la abrió.
+    const run = getRunContext();
 
     const record: SpanRecord = {
         kind: 'span',
-        traceId: parent?.traceId ?? generateTraceId(),
+        traceId: parent?.traceId ?? run?.traceId ?? generateTraceId(),
         spanId: generateSpanId(),
-        parentSpanId: parent?.spanId,
+        parentSpanId: parent?.spanId ?? run?.parentSpanId,
         name,
         spanKind: 1,
         startTimeUnixNano: nowUnixNano(),
         endTimeUnixNano: '0',
-        attributes: { ...(attributes ?? {}) },
+        // El MDC activo viaja también como attributes del span: antes un span
+        // abierto dentro de withContext salía sin runId/layer/op.
+        attributes: { ...spanAttributesFromMdc(run?.mdc), ...(attributes ?? {}) },
         scope
     };
 
@@ -251,4 +226,25 @@ export function forceCloseOpenSpans(): SpanRecord[] {
 /** Número de spans actualmente abiertos (expuesto para tests/diagnóstico). */
 export function openSpanCount(): number {
     return openSpans.size;
+}
+
+function safeJson(value: unknown): string {
+    try {
+        return JSON.stringify(value) ?? String(value);
+    } catch {
+        return '[unserializable]';
+    }
+}
+
+/** MDC → attributes de span: sólo primitivos; el resto se JSON-ea. */
+function spanAttributesFromMdc(mdc: Record<string, unknown> | undefined): SpanAttributes {
+    const out: SpanAttributes = {};
+    for (const [key, value] of Object.entries(mdc ?? {})) {
+        if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+            out[key] = value;
+        } else if (value !== undefined && value !== null) {
+            out[key] = safeJson(value);
+        }
+    }
+    return out;
 }

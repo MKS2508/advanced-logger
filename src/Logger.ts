@@ -79,6 +79,7 @@ import type { CLILogLevel, ISpinnerHandle, IBoxOptions, ITableOptions } from './
 
 // Bridge imports
 import { createLogContext, type LogContext } from './context/LogContext.js';
+import { getRunContext, getTraceIdentity, runInContext } from './context/RunContext.js';
 import { createTransportBridge, type TransportBridge } from './transports/TransportBridge.js';
 import {
     getActiveSpan,
@@ -442,6 +443,49 @@ export class Logger {
      */
     withContextAsync<R>(bindings: Record<string, unknown>, fn: () => Promise<R>): Promise<R> {
         return this.logContext.withContextAsync(bindings, fn);
+    }
+
+    /**
+     * Entra en un scope con un contexto W3C `traceparent` recibido de fuera
+     * (de otro servicio, de un mensaje, de un test). El run adopta ese
+     * `traceId` y ese `parent-id`: los spans que se abran dentro cuelgan de él
+     * y los logs llevan su identidad. Si el header no es válido, `fn` corre
+     * sin contexto.
+     *
+     * @param traceparent - Header W3C: `00-<32 hex traceId>-<16 hex parentId>-<flags>`
+     * @param fn - Trabajo a ejecutar dentro del run
+     * @returns El valor de retorno de `fn`
+     *
+     * @example
+     * logger.withTraceparent(req.headers['traceparent'], () => handle(req));
+     */
+    withTraceparent<R>(traceparent: string, fn: () => R): R {
+        const match = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})(?:-.*)?$/i.exec(traceparent.trim());
+        const allZero = (hex: string) => /^0+$/.test(hex);
+        if (!match || allZero(match[2]!) || allZero(match[3]!)) {
+            return fn();
+        }
+        const [, , traceId, parentSpanId, flags] = match;
+        const current = getRunContext();
+        return runInContext(
+            { ...current, mdc: current?.mdc ?? {}, traceId, parentSpanId, traceFlags: flags },
+            fn
+        );
+    }
+
+    /**
+     * El `traceparent` W3C del contexto actual, listo para inyectar en un
+     * header saliente. `undefined` si el run no tiene identidad de traza.
+     *
+     * @returns `00-<traceId>-<spanId>-<flags>` o `undefined`
+     */
+    traceparent(): string | undefined {
+        const active = getActiveSpan();
+        const identity = getTraceIdentity();
+        const traceId = active?.traceId ?? identity.traceId;
+        const spanId = active?.spanId ?? identity.spanId;
+        if (!traceId || !spanId) return undefined;
+        return `00-${traceId}-${spanId}-${identity.traceFlags ?? '01'}`;
     }
 
     /**
@@ -1185,14 +1229,23 @@ export class Logger {
             ...extra
         };
 
-        // Correlación log→span: si hay un span activo en el ALS del módulo,
-        // el record hereda su traceId/spanId (los campos ya existían en
-        // TransportRecord; ahora se pueblan → correlación gratis en backends).
+        // Correlación log→span: si hay un span activo en el store del run,
+        // el record hereda su traceId/spanId; si no, hereda la identidad del
+        // run (traceparent entrante). El logger no genera ids aquí.
         const activeSpan = getActiveSpan();
-        if (activeSpan && !record.traceId) {
-            record.traceId = activeSpan.traceId;
-            record.spanId = activeSpan.spanId;
+        const identity = getTraceIdentity();
+        if (!record.traceId) record.traceId = activeSpan?.traceId ?? identity.traceId;
+        if (!record.spanId) record.spanId = activeSpan?.spanId ?? identity.spanId;
+        if (record.traceId && record.spanId) {
+            record.traceparent = `00-${record.traceId}-${record.spanId}-${identity.traceFlags ?? '01'}`;
         }
+        // Id de la operación: lo crea quien dispara el run y viaja en el MDC;
+        // el logger sólo lo copia (no inventa ids de run).
+        const runMdc = getRunContext()?.mdc;
+        const operationId = typeof runMdc?.['operationId'] === 'string'
+            ? runMdc['operationId']
+            : typeof runMdc?.['runId'] === 'string' ? runMdc['runId'] : undefined;
+        if (operationId) record.operationId = operationId;
 
         // Fire-and-forget vía bridge — nunca rompe el path de log sincrónico.
         this.transportBridge.writeRecord(record);
