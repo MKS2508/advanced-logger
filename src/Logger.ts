@@ -1286,7 +1286,7 @@ export class Logger {
         if (operationId) record.operationId = operationId;
 
         if (this._pendingAttributes) {
-            record.attributes = { ...(record.attributes ?? {}), ...this._pendingAttributes };
+            record.attributes = { ...record.attributes, ...this._pendingAttributes };
             this._pendingAttributes = undefined;
         }
 

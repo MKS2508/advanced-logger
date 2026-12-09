@@ -94,7 +94,7 @@ export function enterMdc<R>(
     const current = getRunContext();
     const next: RunContextStore = {
         ...current,
-        mdc: { ...base, ...(current?.mdc ?? {}), ...bindings }
+        mdc: { ...base, ...current?.mdc, ...bindings }
     };
     return runInContext(next, fn);
 }
