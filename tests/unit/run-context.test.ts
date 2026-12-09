@@ -144,6 +144,14 @@ describe('D9 — W3C traceparent in/out and run identity', () => {
         expect(logger.traceparent()).toBeUndefined();
     });
 
+    it('traceparent() forwards the received parent when no span is open', () => {
+        const logger = makeLogger();
+
+        const inside = logger.withTraceparent(REMOTE_TRACEPARENT, () => logger.traceparent());
+
+        expect(inside).toBe(REMOTE_TRACEPARENT);
+    });
+
     it('ignores an invalid traceparent and still runs fn', () => {
         const logger = makeLogger();
         const allZero = `00-${'0'.repeat(32)}-${'0'.repeat(16)}-01`;

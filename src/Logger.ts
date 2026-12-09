@@ -475,7 +475,8 @@ export class Logger {
 
     /**
      * El `traceparent` W3C del contexto actual, listo para inyectar en un
-     * header saliente. `undefined` si el run no tiene identidad de traza.
+     * header saliente. Sin span propio abierto reenvía el padre recibido.
+     * `undefined` si el run no tiene identidad de traza.
      *
      * @returns `00-<traceId>-<spanId>-<flags>` o `undefined`
      */
@@ -483,7 +484,7 @@ export class Logger {
         const active = getActiveSpan();
         const identity = getTraceIdentity();
         const traceId = active?.traceId ?? identity.traceId;
-        const spanId = active?.spanId ?? identity.spanId;
+        const spanId = active?.spanId ?? identity.spanId ?? identity.parentSpanId;
         if (!traceId || !spanId) return undefined;
         return `00-${traceId}-${spanId}-${identity.traceFlags ?? '01'}`;
     }
