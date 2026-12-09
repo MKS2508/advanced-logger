@@ -1320,12 +1320,26 @@ export class Logger {
 
         const serializedArgs = args.map(arg => this.serializerBridge.getSerializerRegistry().serialize(arg));
 
-        let message = serializedArgs.length > 0 ? String(serializedArgs[0]) : '';
+        // El primer argumento no-string (Error, objeto, Fault) no se aplana a
+        // "[object Object]" ni se pierde: se describe legible Y se mantiene
+        // como argumento extra para que consola y transports conserven el
+        // objeto entero.
+        let message: string;
+        let additionalArgs: unknown[];
+        if (serializedArgs.length === 0) {
+            message = '';
+            additionalArgs = [];
+        } else if (typeof serializedArgs[0] === 'string') {
+            message = serializedArgs[0];
+            additionalArgs = serializedArgs.slice(1);
+        } else {
+            message = describeLogValue(serializedArgs[0]);
+            additionalArgs = serializedArgs;
+        }
         if (this.badgeList.length > 0 && this.displaySettings.showBadges) {
             const badgePrefix = this.badgeList.map(b => `[${b}]`).join('');
             message = badgePrefix + ' ' + message;
         }
-        const additionalArgs = serializedArgs.slice(1);
 
         const hasBefore = this.hookBridge.getHookManager().hasHooks('beforeLog');
         const hasAfter = this.hookBridge.getHookManager().hasHooks('afterLog');
@@ -2414,6 +2428,35 @@ function toAttributeValue(value: unknown): LogAttributeValue | undefined {
     } catch {
         return undefined;
     }
+}
+
+/** JSON que nunca lanza (para attributes de fallo). */
+function safeJson(value: unknown): string {
+    try {
+        return JSON.stringify(value) ?? String(value);
+    } catch {
+        return '[unserializable]';
+    }
+}
+
+/**
+ * Describe un valor para la primera línea del log sin aplanarlo a ciegas:
+ * un fallo se lee `code: message`, un error `name: message`, y un objeto se
+ * corta a 512 chars de JSON en vez de imprimir `[object Object]`.
+ */
+function describeLogValue(value: unknown): string {
+    if (value === null || value === undefined) return String(value);
+    if (typeof value !== 'object') return String(value);
+    const v = value as Record<string, unknown>;
+    if (typeof v['code'] === 'string' && typeof v['message'] === 'string') {
+        return `${v['code']}: ${v['message']}`;
+    }
+    if (typeof v['message'] === 'string') {
+        const name = typeof v['name'] === 'string' ? v['name'] : 'Error';
+        return `${name}: ${v['message']}`;
+    }
+    const json = safeJson(value);
+    return json.length > 512 ? `${json.slice(0, 512)}…` : json;
 }
 
 /**
