@@ -1840,7 +1840,7 @@ export class Logger {
         const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
         this.dispatchToTransports('info', message, prefix, stackInfo, {
             attributes: {
-                ...this.logContext._getContextRecord(),
+                ...toLogAttributes(this.logContext._getContextRecord()),
                 'logger.visual': 'table',
                 'logger.data': JSON.stringify(data).slice(0, 4096),
                 ...(columns ? { 'logger.columns': columns.join(',') } : {})
@@ -1889,7 +1889,7 @@ export class Logger {
         const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
         this.dispatchToTransports('info', `group:start:${label}`, prefix, stackInfo, {
             attributes: {
-                ...this.logContext._getContextRecord(),
+                ...toLogAttributes(this.logContext._getContextRecord()),
                 'logger.visual': 'groupStart',
                 'logger.group.label': label,
                 'logger.group.collapsed': collapsed,
@@ -1919,7 +1919,7 @@ export class Logger {
             const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
             this.dispatchToTransports('info', 'group:end', prefix, stackInfo, {
                 attributes: {
-                    ...this.logContext._getContextRecord(),
+                    ...toLogAttributes(this.logContext._getContextRecord()),
                     'logger.visual': 'groupEnd',
                     'logger.group.depth': this.groupDepth
                 }
@@ -1984,7 +1984,7 @@ export class Logger {
         this.dispatchToTransports('info', `timer:${label}`, prefix, stackInfo, {
             tag: 'success',
             attributes: {
-                ...this.logContext._getContextRecord(),
+                ...toLogAttributes(this.logContext._getContextRecord()),
                 'logger.visual': 'timer',
                 'logger.timer.label': label,
                 'logger.timer.elapsedMs': elapsed
@@ -2056,7 +2056,7 @@ export class Logger {
         const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
         this.dispatchToTransports('info', `svg:${message}`, prefix, stackInfo, {
             attributes: {
-                ...this.logContext._getContextRecord(),
+                ...toLogAttributes(this.logContext._getContextRecord()),
                 'logger.visual': 'svg',
                 'logger.svg.width': width,
                 'logger.svg.height': height
@@ -2112,7 +2112,7 @@ export class Logger {
         const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
         this.dispatchToTransports('info', `animated:${message}`, prefix, stackInfo, {
             attributes: {
-                ...this.logContext._getContextRecord(),
+                ...toLogAttributes(this.logContext._getContextRecord()),
                 'logger.visual': 'animated',
                 'logger.animation.durationSec': duration
             }

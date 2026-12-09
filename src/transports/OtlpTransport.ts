@@ -5,6 +5,7 @@ import type {
     ILogResource
 } from '../types/index.js';
 import { LOG_LEVEL_TO_SEVERITY_NUMBER } from '../types/index.js';
+import { PACKAGE_VERSION } from '../constants.js';
 import { HttpTransport, type HttpTransportOptions } from './HttpTransport.js';
 
 /**
@@ -188,7 +189,7 @@ export class OtlpTransport extends HttpTransport {
                         {
                             scope: {
                                 name: 'better-logger',
-                                version: '5.1.0'
+                                version: PACKAGE_VERSION
                             },
                             logRecords: records.map(r => this.toLogRecord(r))
                         }
@@ -241,8 +242,8 @@ export class OtlpTransport extends HttpTransport {
             base.attributes = attributes;
         }
 
-        if (record.traceId) base.traceId = record.traceId;
-        if (record.spanId) base.spanId = record.spanId;
+        if (record.traceId && /^[0-9a-f]{32}$/.test(record.traceId)) base.traceId = record.traceId;
+        if (record.spanId && /^[0-9a-f]{16}$/.test(record.spanId)) base.spanId = record.spanId;
 
         return base;
     }

@@ -8,6 +8,9 @@ import type { LevelStyleConfig } from './utils/index.js';
 /**
  * Default configuration values
  */
+/** Versión del paquete, en UN sitio (la usan los scope de OTLP). */
+export const PACKAGE_VERSION = '0.19.0';
+
 export const DEFAULT_CONFIG = {
     verbosity: 'info' as const,
     enableColors: true,
