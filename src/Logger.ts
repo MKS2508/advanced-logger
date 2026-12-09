@@ -504,9 +504,10 @@ export class Logger {
      */
     child(extra: Record<string, unknown>): Logger {
         // LogContext.child() crea el child Logger vía factory y captura el
-        // snapshot de _getContextRecord() del parent (contexto parent + ALS)
-        // en __parentSnapshot sobre el child. Aquí lo recogemos y lo
-        // asignamos a _parentContextRecord, y luego fijamos los _bindings del child.
+        // snapshot del contexto del parent en __parentSnapshot. El child
+        // COMPARTE transports, hooks y serializers del parent: un child es un
+        // contexto, no un logger nuevo sin salidas (antes los logs del child
+        // no llegaban a ningún transport del padre).
         const childLogger = this.logContext.child(extra) as unknown as Logger;
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const snapshot = (childLogger as any)['__parentSnapshot'] as Record<string, unknown> | undefined;
@@ -514,6 +515,9 @@ export class Logger {
         (childLogger as any)._parentContextRecord = snapshot ?? {};
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         (childLogger as any)._bindings = extra;
+        childLogger.transportBridge = this.transportBridge;
+        childLogger.hookBridge = this.hookBridge;
+        childLogger.serializerBridge = this.serializerBridge;
         return childLogger;
     }
 
@@ -526,6 +530,10 @@ export class Logger {
      */
     clearContext(): this {
         this.logContext.clearContext();
+        // También los bindings propios: "drop all bound keys" incluye los que
+        // puso child(), que antes sobrevivían al clear.
+        this._bindings = {};
+        this._parentContextRecord = {};
         return this;
     }
 
