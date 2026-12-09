@@ -1171,6 +1171,13 @@ export class Logger {
      */
     protected _dispatchTag: string | undefined;
 
+    /**
+     * Attributes que el siguiente `TransportRecord` emitido por `log()`
+     * mergea en `record.attributes`. Lo fija `fault()` antes de delegar.
+     * @internal
+     */
+    protected _pendingAttributes: Record<string, string | number | boolean> | undefined;
+
     /** @internal Expone el contexto base mergueado (sin ALS) a la closure de la child factory de LogContext. */
     _captureMergedContext(): Record<string, unknown> {
         // Devuelve el contexto base sin ALS — ALS es transitorio y no debe
@@ -1270,6 +1277,11 @@ export class Logger {
             ? runMdc['operationId']
             : typeof runMdc?.['runId'] === 'string' ? runMdc['runId'] : undefined;
         if (operationId) record.operationId = operationId;
+
+        if (this._pendingAttributes) {
+            record.attributes = { ...(record.attributes ?? {}), ...this._pendingAttributes };
+            this._pendingAttributes = undefined;
+        }
 
         // Fire-and-forget vía bridge — nunca rompe el path de log sincrónico.
         this.transportBridge.writeRecord(record);
@@ -1532,6 +1544,39 @@ export class Logger {
      */
     error(...args: unknown[]): Promise<void> {
         return this.log('error', ...args);
+    }
+
+    /**
+     * Loguea un fallo estructurado SIN aplanarlo: acepta cualquier objeto con
+     * `code`/`message` (el `Fault` de no-throw encaja por forma) y conserva
+     * `cause` y `data` como attributes, además de la línea legible
+     * `<code>: <message>`.
+     *
+     * A diferencia de `logger.error(String(f))` o `logger.error(f.message)`,
+     * la cadena de causas no se pierde.
+     *
+     * @param f - Fallo con forma estructural (`Fault` de no-throw entra sin importarlo)
+     * @param args - Datos extra que se loguean detrás
+     * @returns Promesa del dispatch
+     *
+     * @example
+     * logger.fault(result.error);            // "order.missing: no order"
+     */
+    fault(f: FaultLike, ...args: unknown[]): Promise<void> {
+        const attrs: Record<string, string | number | boolean> = { 'error.code': f.code };
+        if (f.message) attrs['error.message'] = f.message;
+        if (f.data !== undefined) attrs['error.data'] = safeJson(f.data);
+        let cause: FaultLike | undefined = asFaultLike(f.cause);
+        let depth = 0;
+        while (cause && depth < 5) {
+            attrs[`error.cause.${depth}.code`] = cause.code;
+            if (cause.message) attrs[`error.cause.${depth}.message`] = cause.message;
+            if (cause.data !== undefined) attrs[`error.cause.${depth}.data`] = safeJson(cause.data);
+            cause = asFaultLike(cause.cause);
+            depth++;
+        }
+        this._pendingAttributes = attrs;
+        return this.log('error', `${f.code}: ${f.message}`, ...args);
     }
 
     /**
@@ -2440,6 +2485,27 @@ function safeJson(value: unknown): string {
 }
 
 /**
+ * Vista ESTRUCTURAL de un fallo: lo que el logger necesita para no aplanarlo,
+ * sin depender de no-throw. El `Fault` de `@mks2508/no-throw` encaja aquí por
+ * forma (`code`, `message`, `data?`, `cause?`).
+ */
+export interface FaultLike {
+    readonly code: string;
+    readonly message: string;
+    readonly data?: unknown;
+    readonly cause?: unknown;
+}
+
+/** Estrecha un `cause` desconocido a la vista estructural, si lo es. */
+function asFaultLike(value: unknown): FaultLike | undefined {
+    if (typeof value !== 'object' || value === null) return undefined;
+    const v = value as Record<string, unknown>;
+    return typeof v['code'] === 'string' && typeof v['message'] === 'string'
+        ? value as FaultLike
+        : undefined;
+}
+
+/**
  * Describe un valor para la primera línea del log sin aplanarlo a ciegas:
  * un fallo se lee `code: message`, un error `name: message`, y un objeto se
  * corta a 512 chars de JSON en vez de imprimir `[object Object]`.
@@ -2496,6 +2562,10 @@ export const time = (label: string) => getDefaultLogger().time(label);
 export const timeEnd = (label: string) => getDefaultLogger().timeEnd(label);
 export const event = (name: string, attributes?: SpanAttributes): void =>
     getDefaultLogger().event(name, attributes);
+export const withTraceparent = <R>(traceparent: string, fn: () => R): R =>
+    getDefaultLogger().withTraceparent(traceparent, fn);
+export const traceparent = (): string | undefined => getDefaultLogger().traceparent();
+export const fault = (f: FaultLike, ...args: unknown[]) => getDefaultLogger().fault(f, ...args);
 export const startSpan = (name: string, attributes?: SpanAttributes): Span =>
     getDefaultLogger().startSpan(name, attributes);
 export function span<T>(name: string, fn: (s: Span) => T | Promise<T>): Promise<T>;
