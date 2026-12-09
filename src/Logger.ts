@@ -1326,7 +1326,12 @@ export class Logger {
      *
      */
     protected async log(level: LogLevel, ...args: unknown[]): Promise<void> {
-        if (!this.shouldLog(level)) return;
+        if (!this.shouldLog(level)) {
+            // No dejar estado de dispatch pegado para el siguiente log.
+            this._dispatchTag = undefined;
+            this._pendingAttributes = undefined;
+            return;
+        }
 
         // Comprueba _dispatchTag ANTES de procesar los args para que el tag
         // NO termine en additionalArgs. success() lo fija en vez de pasar
@@ -1400,7 +1405,7 @@ export class Logger {
         }
         message = processed.message;
 
-        const [format, ...styles] = createStyledOutput(
+        const [rendered, ...styles] = createStyledOutput(
             level,
             this.styleManager.getStyles(),
             prefix,
@@ -1410,6 +1415,15 @@ export class Logger {
             this._activePreset as LogStyles | undefined,
             this._activePresetName
         );
+        // success() ya no renderiza y luego re-loguea (doble línea y doble
+        // handler): marca el tag y este único camino aplica su estilo.
+        let format = rendered;
+        if (dispatchTag === 'success') {
+            const successStyle = this.styleManager.getStyles().success;
+            const emoji = successStyle?.emoji ?? '✅';
+            const label = successStyle?.label ?? 'SUCCESS';
+            format = format.replace(/ℹ️ INFO/, `${emoji} ${label}`);
+        }
 
         const groupIndent = '  '.repeat(this.groupDepth);
         const finalFormat = groupIndent + format;
@@ -1461,7 +1475,12 @@ export class Logger {
      * @see {@link logWithBindingsAndTag} para la variante con `tag`
      */
     logWithBindings(bindings: Bindings, level: LogLevel, ...args: unknown[]): Promise<void> {
-        if (!this.shouldLog(level)) return Promise.resolve();
+        if (!this.shouldLog(level)) {
+            // No dejar el tag/attributes de un dispatch filtrado para el próximo log.
+            this._dispatchTag = undefined;
+            this._pendingAttributes = undefined;
+            return Promise.resolve();
+        }
 
         let prefix = '';
         const colorCapability = getColorCapability();
@@ -1602,77 +1621,11 @@ export class Logger {
      */
     async success(...args: unknown[]): Promise<void> {
         if (!this.shouldLog('info')) return;
-
-        const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
-        const prefix = this.getEffectivePrefix();
-        const timestamp = formatTimestamp();
-        const serializedArgs = args.map(arg => this.serializerBridge.getSerializerRegistry().serialize(arg));
-        let message = serializedArgs.length > 0 ? String(serializedArgs[0]) : '';
-        if (this.badgeList.length > 0 && this.displaySettings.showBadges) {
-            const badgePrefix = this.badgeList.map(b => `[${b}]`).join('');
-            message = badgePrefix + ' ' + message;
-        }
-        const additionalArgs = serializedArgs.slice(1);
-
-        const hookEntry = {
-            level: 'info' as LogLevel,
-            message,
-            args: serializedArgs,
-            timestamp,
-            prefix,
-            stackInfo: stackInfo ?? undefined
-        };
-
-        // Await de beforeLog para que las redacciones se propaguen (match con log())
-        try {
-            const processed = await this.hookBridge.getHookManager().emit('beforeLog', hookEntry);
-            message = processed.message;
-        } catch {
-            // El Hook manager ya disparó onError
-        }
-
-        const [format, ...styles] = createStyledOutput(
-            'info',
-            this.styleManager.getStyles(),
-            prefix,
-            message,
-            this.displaySettings.showLocation ? stackInfo : null,
-            this.config.autoDetectTheme,
-            this._activePreset as LogStyles | undefined,
-            this._activePresetName
-        );
-
-        const successStyle = this.styleManager.getStyles().success;
-        const emoji = successStyle?.emoji ?? '✅';
-        const label = successStyle?.label ?? 'SUCCESS';
-        const successFormat = format.replace(/ℹ️ INFO/, `${emoji} ${label}`);
-
-        const groupIndent = '  '.repeat(this.groupDepth);
-        const finalFormat = groupIndent + successFormat;
-
-        this.writeOutput(finalFormat, 'info', styles, additionalArgs);
-
-        const metadata: LogMetadata = {
-            timestamp,
-            level: 'info',
-            prefix,
-            stackInfo: stackInfo ?? undefined
-        };
-        this.handlers.forEach(handler => {
-            try {
-                handler.handle('info', message, args, metadata);
-            } catch (error) {
-                // eslint-disable-next-line no-console
-                console.error('Log handler failed:', error);
-            }
-        });
-
-        // Fija _dispatchTag para que log() despache con el tag.
-        // 'success' NO se pasa como arg (evita que aparezca en additionalArgs).
+        // Un solo camino: marca el tag y deja que log() renderice, llame a
+        // los handlers y despache UNA vez. Antes success() hacía todo eso y
+        // además re-logueaba: dos líneas de consola y dos handlers por llamada.
         this._dispatchTag = 'success';
         await this.log('info', ...args);
-
-        this.hookBridge.getHookManager().emit('afterLog', hookEntry).catch(() => {});
     }
 
     /**
