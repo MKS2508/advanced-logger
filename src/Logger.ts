@@ -1295,18 +1295,6 @@ export class Logger {
     }
 
     /**
-     * Captura la ubicación del caller sólo donde paga: `error`/`critical`.
-     * Capturarla en cada línea costaba 2,24× (D12); `enableStackTrace` sigue
-     * siendo el switch maestro.
-     * @internal
-     */
-    private captureStack(level: LogLevel): StackInfo | null {
-        if (!this.config.enableStackTrace) return null;
-        if (level !== 'error' && level !== 'critical') return null;
-        return parseStackTrace();
-    }
-
-    /**
      * Obtiene el prefijo efectivo (global + scope)
      * @private
      * @returns {string | undefined} Prefijo combinado o undefined
@@ -1350,7 +1338,7 @@ export class Logger {
         const dispatchTag = this._dispatchTag;
         this._dispatchTag = undefined;
 
-        const stackInfo = this.captureStack(level);
+        const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
         const prefix = this.getEffectivePrefix();
         const timestamp = formatTimestamp();
 
@@ -1848,7 +1836,7 @@ export class Logger {
         }
 
         const message = `table:${Array.isArray(data) ? `${data.length} rows` : 'data'}`;
-        const stackInfo = this.captureStack('info');
+        const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
         this.dispatchToTransports('info', message, prefix, stackInfo, {
             attributes: {
                 ...toLogAttributes(this.logContext._getContextRecord()),
@@ -1897,7 +1885,7 @@ export class Logger {
 
         // Emite un record sintético de info que marca el boundary del group
         const prefix = this.getEffectivePrefix();
-        const stackInfo = this.captureStack('info');
+        const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
         this.dispatchToTransports('info', `group:start:${label}`, prefix, stackInfo, {
             attributes: {
                 ...toLogAttributes(this.logContext._getContextRecord()),
@@ -1927,7 +1915,7 @@ export class Logger {
                 console.groupEnd();
             }
             const prefix = this.getEffectivePrefix();
-            const stackInfo = this.captureStack('info');
+            const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
             this.dispatchToTransports('info', 'group:end', prefix, stackInfo, {
                 attributes: {
                     ...toLogAttributes(this.logContext._getContextRecord()),
@@ -1991,7 +1979,7 @@ export class Logger {
         this.writeOutput(format, 'info', [timerStyle], []);
 
         const prefix = this.getEffectivePrefix();
-        const stackInfo = this.captureStack('info');
+        const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
         this.dispatchToTransports('info', `timer:${label}`, prefix, stackInfo, {
             tag: 'success',
             attributes: {
@@ -2064,7 +2052,7 @@ export class Logger {
         this.writeOutput(`%c${message}`, 'info', [svgStyle], []);
 
         const prefix = this.getEffectivePrefix();
-        const stackInfo = this.captureStack('info');
+        const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
         this.dispatchToTransports('info', `svg:${message}`, prefix, stackInfo, {
             attributes: {
                 ...toLogAttributes(this.logContext._getContextRecord()),
@@ -2120,7 +2108,7 @@ export class Logger {
         this.writeOutput(`%c${message}`, 'info', [animatedStyle], []);
 
         const prefix = this.getEffectivePrefix();
-        const stackInfo = this.captureStack('info');
+        const stackInfo = this.config.enableStackTrace ? parseStackTrace() : null;
         this.dispatchToTransports('info', `animated:${message}`, prefix, stackInfo, {
             attributes: {
                 ...toLogAttributes(this.logContext._getContextRecord()),
