@@ -179,10 +179,22 @@ export function createSpan(
         },
         fail(err: unknown): void {
             if (ended) return;
+            const fault = (typeof err === 'object' && err !== null && typeof (err as { code?: unknown }).code === 'string')
+                ? err as { code: string; message?: unknown; data?: unknown; cause?: unknown }
+                : undefined;
             record.status = {
                 code: 2,
-                message: err instanceof Error ? err.message : String(err)
+                message: fault
+                    ? `${fault.code}: ${String(fault.message ?? '')}`
+                    : err instanceof Error ? err.message : safeString(err)
             };
+            // El código y la causa del fallo viajan como attributes: sin esto
+            // un Fault se queda en "[object Object]" dentro del status.
+            if (fault) {
+                record.attributes['error.code'] = fault.code;
+                if (fault.data !== undefined) record.attributes['error.data'] = safeJson(fault.data);
+                if (fault.cause !== undefined) record.attributes['error.cause'] = safeJson(fault.cause);
+            }
             this.end();
         }
     };
@@ -231,6 +243,14 @@ export function openSpanCount(): number {
 function safeJson(value: unknown): string {
     try {
         return JSON.stringify(value) ?? String(value);
+    } catch {
+        return '[unserializable]';
+    }
+}
+
+function safeString(value: unknown): string {
+    try {
+        return typeof value === 'object' ? JSON.stringify(value) ?? String(value) : String(value);
     } catch {
         return '[unserializable]';
     }
