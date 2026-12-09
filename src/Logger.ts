@@ -569,7 +569,6 @@ export class Logger {
     setResource(resource: Partial<ILogResourceRef>): this {
         this.logContext.setResource(resource);
         return this;
-        return this;
     }
 
     /**
@@ -1639,8 +1638,8 @@ export class Logger {
      * logger.trace('Variables intermedias:', { a, b, c });
      *
      */
-    trace(...args: unknown[]): void {
-        this.log('trace', ...args);
+    trace(...args: unknown[]): Promise<void> {
+        return this.log('trace', ...args);
     }
 
     /**
