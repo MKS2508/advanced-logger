@@ -1590,20 +1590,35 @@ export class Logger {
      * logger.fault(result.error);            // "order.missing: no order"
      */
     fault(f: FaultLike, ...args: unknown[]): Promise<void> {
+        return this.faultWithBindings({}, f, ...args);
+    }
+
+    /**
+     * Implementación única de {@link fault}: la usan el logger raíz y los
+     * loggers con scope (`scope()`, `component()`, `api()`), cada uno con
+     * sus bindings.
+     *
+     * @internal
+     * @param bindings - Bindings de scope (badges, scope name, ...)
+     * @param f - Fallo con forma estructural
+     * @param args - Datos extra que se loguean detrás
+     * @returns Promesa del dispatch
+     */
+    faultWithBindings(bindings: Bindings, f: FaultLike, ...args: unknown[]): Promise<void> {
         const attrs: Record<string, string | number | boolean> = { 'error.code': f.code };
         if (f.message) attrs['error.message'] = f.message;
         if (f.data !== undefined) attrs['error.data'] = safeJson(f.data);
-        let cause: FaultLike | undefined = asFaultLike(f.cause);
+        let cause: FaultLike | undefined = asFaultLike(causeOf(f));
         let depth = 0;
         while (cause && depth < 5) {
             attrs[`error.cause.${depth}.code`] = cause.code;
             if (cause.message) attrs[`error.cause.${depth}.message`] = cause.message;
             if (cause.data !== undefined) attrs[`error.cause.${depth}.data`] = safeJson(cause.data);
-            cause = asFaultLike(cause.cause);
+            cause = asFaultLike(causeOf(cause));
             depth++;
         }
         this._pendingAttributes = attrs;
-        return this.log('error', `${f.code}: ${f.message}`, ...args);
+        return this.logWithBindings(bindings, 'error', `${f.code}: ${f.message}`, ...args);
     }
 
     /**
@@ -2457,8 +2472,17 @@ export interface FaultLike {
     readonly cause?: unknown;
 }
 
-/** Estrecha un `cause` desconocido a la vista estructural, si lo es. */
+/** no-throw 5 guarda la causa bajo este símbolo global y deja de exponer `cause` como propiedad. */
+const NO_THROW_CAUSE = Symbol.for('@mks2508/no-throw.cause');
+
+/** La causa de un fallo: la de no-throw 5 (bajo el símbolo) o la propiedad `cause`. */
+function causeOf(fault: FaultLike): unknown {
+    return (fault as { readonly [NO_THROW_CAUSE]?: unknown })[NO_THROW_CAUSE] ?? fault.cause;
+}
+
+/** Estrecha un `cause` desconocido a la vista estructural, si lo es. Un `Error` lanzado entra con su nombre como código. */
 function asFaultLike(value: unknown): FaultLike | undefined {
+    if (value instanceof Error) return { code: value.name, message: value.message, cause: value.cause };
     if (typeof value !== 'object' || value === null) return undefined;
     const v = value as Record<string, unknown>;
     return typeof v['code'] === 'string' && typeof v['message'] === 'string'

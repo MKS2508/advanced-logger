@@ -1,4 +1,4 @@
-import { Logger, resolveSpanArgs } from './Logger.js';
+import { Logger, resolveSpanArgs, type FaultLike } from './Logger.js';
 import type {
     TimerEntry,
     Bindings,
@@ -266,6 +266,24 @@ export class ScopedLogger {
      */
     error(...args: unknown[]): void {
         this.parent.logWithBindings(this.getBindings(), 'error', ...args);
+    }
+
+    /**
+     * Loguea un fallo estructurado con el prefijo y badges de este scope.
+     * Misma semántica que `Logger.fault()`: nivel `error`, `<code>: <message>`
+     * como línea, y código, datos y cadena de causas (incluida la que cuelga
+     * del símbolo de no-throw 5) como attributes.
+     *
+     * @param f - Fallo con forma estructural (el `Fault` de no-throw entra sin importarlo)
+     * @param args - Datos extra que se loguean detrás
+     * @returns Promesa del dispatch
+     *
+     * @example
+     * logger.component('Orders').fault(result.error);
+     * // salida: [Orders] order.missing: no order
+     */
+    fault(f: FaultLike, ...args: unknown[]): Promise<void> {
+        return this.parent.faultWithBindings(this.getBindings(), f, ...args);
     }
 
     /**
@@ -807,6 +825,15 @@ export class ContextLogger {
      * @param {...unknown[]} args - Mensaje y argumentos adicionales.
      */
     error(...args: unknown[]): void { this.parentLogger.error(...args); }
+
+    /**
+     * Atajo a `scopedLogger.fault(...)`. El contexto se aplica al prefijo del
+     * scope padre solo si se invoca dentro de un bloque {@link run}/{@link start}.
+     *
+     * @param f - Fallo con forma estructural
+     * @param args - Datos extra que se loguean detrás
+     */
+    fault(f: FaultLike, ...args: unknown[]): Promise<void> { return this.parentLogger.fault(f, ...args); }
 
     /**
      * Atajo a `scopedLogger.success(...)`. El contexto se aplica al prefijo del

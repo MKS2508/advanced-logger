@@ -57,6 +57,26 @@ describe('D3 (logger) — fault()', () => {
         });
     });
 
+    it('follows a cause kept under the no-throw 5 symbol, down to a thrown Error', async () => {
+        const capture = new CaptureTransport();
+        const logger = makeLogger(capture);
+        const CAUSE = Symbol.for('@mks2508/no-throw.cause');
+        const inner = { code: 'db.timeout', message: 'query timeout', [CAUSE]: new TypeError('socket hang up') };
+        const fault = { code: 'order.missing', message: 'no order 7', [CAUSE]: inner };
+
+        await logger.fault(fault);
+        await tick();
+
+        const record = capture.received[0] as TransportRecord;
+        expect('cause' in fault).toBe(false);
+        expect(record.attributes).toMatchObject({
+            'error.cause.0.code': 'db.timeout',
+            'error.cause.0.message': 'query timeout',
+            'error.cause.1.code': 'TypeError',
+            'error.cause.1.message': 'socket hang up'
+        });
+    });
+
     it('merges the fault attributes with the active MDC', async () => {
         const capture = new CaptureTransport();
         const logger = makeLogger(capture);

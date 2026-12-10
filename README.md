@@ -79,6 +79,15 @@ logger.setVerbosity('warn');    // solo warn, error, critical
 logger.setVerbosity('silent');  // nada
 ```
 
+## 🧯 fault()
+
+`logger.fault(f)` registra un fallo estructurado (`code`, `message`, `data?`, `cause?`; el `Fault` de no-throw encaja por forma) a nivel `error`, con el código en el mensaje y la cadena de causas como attributes. Existe también en los loggers con scope (`scope()`, `component()`, `api()` y sus `context()`), con el mismo comportamiento más su prefijo:
+
+```typescript
+logger.fault(result.error);                          // order.missing: no order
+logger.component('Orders').fault(result.error);      // [COMPONENT] [ORDERS] order.missing: no order
+```
+
 ## 🌐 Compatibilidad
 
 - ✅ **Browsers modernos** — soporte completo (CSS, DevTools, `localStorage` fallback)
