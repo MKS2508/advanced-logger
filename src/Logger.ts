@@ -1590,6 +1590,21 @@ export class Logger {
      * logger.fault(result.error);            // "order.missing: no order"
      */
     fault(f: FaultLike, ...args: unknown[]): Promise<void> {
+        return this.faultWithBindings({}, f, ...args);
+    }
+
+    /**
+     * Implementación única de {@link fault}: la usan el logger raíz y los
+     * loggers con scope (`scope()`, `component()`, `api()`), cada uno con
+     * sus bindings.
+     *
+     * @internal
+     * @param bindings - Bindings de scope (badges, scope name, ...)
+     * @param f - Fallo con forma estructural
+     * @param args - Datos extra que se loguean detrás
+     * @returns Promesa del dispatch
+     */
+    faultWithBindings(bindings: Bindings, f: FaultLike, ...args: unknown[]): Promise<void> {
         const attrs: Record<string, string | number | boolean> = { 'error.code': f.code };
         if (f.message) attrs['error.message'] = f.message;
         if (f.data !== undefined) attrs['error.data'] = safeJson(f.data);
@@ -1603,7 +1618,7 @@ export class Logger {
             depth++;
         }
         this._pendingAttributes = attrs;
-        return this.log('error', `${f.code}: ${f.message}`, ...args);
+        return this.logWithBindings(bindings, 'error', `${f.code}: ${f.message}`, ...args);
     }
 
     /**
