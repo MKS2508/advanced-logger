@@ -12,6 +12,8 @@ class CaptureTransport implements ITransport {
 }
 
 const CAUSE = Symbol.for('@mks2508/no-throw.cause');
+// El logger pinta badges con ANSI según TTY/FORCE_COLOR/NO_COLOR del ambiente y no hay opción de logger que lo fije.
+const stripAnsi = (text: string): string => text.replace(/\u001b\[[0-9;]*m/g, '');
 const tick = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
 
 function setup(): { logger: Logger; capture: CaptureTransport } {
@@ -44,7 +46,7 @@ describe('fault() on scoped loggers', () => {
 
             const record = capture.received[0] as TransportRecord;
             expect(record.level).toBe('error');
-            expect(record.msg).toContain('order.missing: no order 7');
+            expect(stripAnsi(record.msg)).toContain('order.missing: no order 7');
             expect(record.attributes).toMatchObject({
                 'error.code': 'order.missing',
                 'error.data': '{"orderId":7}',
@@ -64,8 +66,20 @@ describe('fault() on scoped loggers', () => {
         await tick();
 
         const record = capture.received[0] as TransportRecord;
-        expect(record.msg).toContain('[ORDERS] x.y: boom');
+        expect(stripAnsi(record.msg)).toBe('[COMPONENT] [ORDERS] x.y: boom');
         expect(record.attributes).toMatchObject({ requestId: 'req-1', 'error.code': 'x.y' });
+    });
+
+    it('formats msg exactly like error() on the same scope, whatever the color mode', async () => {
+        const { logger, capture } = setup();
+        const log = logger.component('Orders');
+        await log.error('x.y: boom');
+        await log.fault({ code: 'x.y', message: 'boom' });
+        await tick();
+
+        const [viaError, viaFault] = capture.received as TransportRecord[];
+        expect(viaFault!.msg).toBe(viaError!.msg);
+        expect(viaFault!.level).toBe(viaError!.level);
     });
 
     it('does not leak attributes into the next record when the level is filtered', async () => {
