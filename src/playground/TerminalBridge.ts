@@ -49,8 +49,10 @@ export interface TerminalBridge {
 }
 
 interface ITerminalBridgeCtorOptions {
-    config: LoggerConfig;
+    getConfig: () => LoggerConfig;
     getLogger: () => Logger;
+    /** Escribe una primitiva ya renderizada; el Logger decide el destino según `outputMode`. */
+    emit: (output: string) => void;
 }
 
 /**
@@ -72,7 +74,7 @@ export function createTerminalBridge(options: ITerminalBridgeCtorOptions): Termi
             }
             const colorCap = getColorCapability();
             const output = renderStep(current, total, message, colorCap);
-            process.stderr.write(output + '\n');
+            options.emit(output);
         },
 
         header(title: string, subtitle?: string): void {
@@ -82,7 +84,7 @@ export function createTerminalBridge(options: ITerminalBridgeCtorOptions): Termi
                 return;
             }
             const output = renderHeader(title, subtitle);
-            process.stderr.write(output + '\n');
+            options.emit(output);
         },
 
         divider(): void {
@@ -92,7 +94,7 @@ export function createTerminalBridge(options: ITerminalBridgeCtorOptions): Termi
                 return;
             }
             const output = renderDivider();
-            process.stderr.write(output + '\n');
+            options.emit(output);
         },
 
         blank(): void {
@@ -101,7 +103,7 @@ export function createTerminalBridge(options: ITerminalBridgeCtorOptions): Termi
                 this.getServerFallback().blank();
                 return;
             }
-            process.stderr.write('\n');
+            options.emit('');
         },
 
         box(content: string, opts?: IBoxOptions): void {
@@ -112,7 +114,7 @@ export function createTerminalBridge(options: ITerminalBridgeCtorOptions): Termi
             }
             const colorCap = getColorCapability();
             const output = renderBox(content, opts, colorCap);
-            process.stderr.write(output + '\n');
+            options.emit(output);
         },
 
         cliTable(rows: Record<string, unknown>[], opts?: ITableOptions): void {
@@ -123,15 +125,17 @@ export function createTerminalBridge(options: ITerminalBridgeCtorOptions): Termi
             }
             const colorCap = getColorCapability();
             const output = renderTable(rows, opts, colorCap);
-            process.stderr.write(output + '\n');
+            options.emit(output);
         },
 
         spinner(message: string): ISpinnerHandle {
             const logger = options.getLogger();
-            if (!isRunningInTerminal() || options.config.outputMode === 'silent') {
+            const config = options.getConfig();
+            const mode = config.outputMode ?? 'console';
+            if (!isRunningInTerminal() || mode !== 'console') {
                 return new NoopSpinner(message, logger);
             }
-            return new SpinnerManager(message, options.config, logger);
+            return new SpinnerManager(message, config, logger);
         },
 
         getShowPrimitives(): boolean {

@@ -107,6 +107,8 @@ export type {
     TimerEntry,
     TimerResult,
     OutputFormat,
+    OutputMode,
+    OutputWriter,
     IScopedLogger,
     IAPILogger,
     IComponentLogger,

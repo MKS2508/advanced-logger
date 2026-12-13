@@ -16,8 +16,9 @@ describe('TerminalBridge', () => {
     beforeEach(() => {
         logger = new Logger({ verbosity: 'silent' });
         bridge = createTerminalBridge({
-            config: logger.getConfig(),
+            getConfig: () => logger.getConfig(),
             getLogger: () => logger,
+            emit: output => { process.stderr.write(output + '\n'); },
         });
     });
 
@@ -128,8 +129,9 @@ describe('TerminalBridge', () => {
         it('spinner returns NoopSpinner when not in TTY', () => {
             Object.defineProperty(process.stdout, 'isTTY', { value: false, configurable: true });
             const freshBridge = createTerminalBridge({
-                config: logger.getConfig(),
+                getConfig: () => logger.getConfig(),
                 getLogger: () => logger,
+                emit: output => { process.stderr.write(output + '\n'); },
             });
             const handle = freshBridge.spinner('test');
             expect(handle).toBeDefined();
