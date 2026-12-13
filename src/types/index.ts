@@ -11,6 +11,8 @@ export type {
     DevToolsTheme,
     BannerType,
     OutputFormat,
+    OutputMode,
+    OutputWriter,
     LoggerConfig,
     StackInfo,
     TimerEntry,

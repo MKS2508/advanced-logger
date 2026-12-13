@@ -79,6 +79,20 @@ logger.setVerbosity('warn');    // solo warn, error, critical
 logger.setVerbosity('silent');  // nada
 ```
 
+## 🔇 Salida solo por stderr
+
+Un servidor MCP por stdio (o cualquier CLI cuyo stdout sea un protocolo) no puede recibir ni un byte de log en stdout. `outputMode: 'stderr'` lo manda todo a `process.stderr` en texto plano:
+
+```typescript
+import { Logger } from '@mks2508/better-logger';
+
+const logger = new Logger({ verbosity: 'info', enableColors: false, outputMode: 'stderr' });
+logger.table(rows);              // tabla en texto plano, a stderr
+logger.group('sync');            // línea + indentación, sin console.group
+```
+
+En `'stderr'` y en `'custom'` (con tu `outputWriter`) pasa por el writer todo lo que emite el logger: niveles, `table()`, `group()`/`groupEnd()`, `time()`/`timeEnd()` y las primitivas CLI (`step`, `header`, `box`, `cliTable`…). Sin marcadores `%c` y, con `enableColors: false`, sin códigos ANSI. El spinner animado no se usa en estos modos: `logger.spinner()` devuelve el `NoopSpinner`, que emite por el logger.
+
 ## 🧯 fault()
 
 `logger.fault(f)` registra un fallo estructurado (`code`, `message`, `data?`, `cause?`; el `Fault` de no-throw encaja por forma) a nivel `error`, con el código en el mensaje y la cadena de causas como attributes. Existe también en los loggers con scope (`scope()`, `component()`, `api()` y sus `context()`), con el mismo comportamiento más su prefijo:

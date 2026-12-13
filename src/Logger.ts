@@ -31,7 +31,8 @@ import type {
     ILogAttributes,
     LogAttributeValue,
     Span,
-    SpanAttributes
+    SpanAttributes,
+    OutputWriter
 } from './types/index.js';
 
 import { LOG_LEVELS } from './types/index.js';
@@ -51,7 +52,8 @@ import { parseStackTrace } from './utils/stackTrace.js';
 import { formatTimestamp } from './utils/timestamps.js';
 import { createStyledOutput, setupThemeChangeListener } from './utils/output.js';
 import { getEnvironment, getColorCapability, isRunningInTerminal } from './utils/environment-detector.js';
-import { formatBadge } from './terminal/formatter.js';
+import { formatBadge, stripAnsi } from './terminal/formatter.js';
+import { formatTablePlain } from './utils/formatting.js';
 
 // Styling imports
 import {
@@ -98,6 +100,14 @@ import { createStyleManager, type StyleManager } from './styles/StyleManager.js'
  * @private
  */
 let LEVEL_STYLES = THEME_PRESETS.default;
+
+/** Writer de `outputMode: 'stderr'`: una línea por escritura, nada a stdout. */
+const STDERR_WRITER: OutputWriter = {
+    write(message: string): void {
+        if (typeof process === 'undefined' || !process.stderr) return;
+        process.stderr.write(message.endsWith('\n') ? message : `${message}\n`);
+    }
+};
 
 /**
  * Clase principal Logger con capacidades avanzadas de logging
@@ -228,8 +238,9 @@ export class Logger {
 
         // TerminalBridge lazy — usa getter para evitar circular ref
         this.terminalBridge = createTerminalBridge({
-            config: this.config,
-            getLogger: () => this
+            getConfig: () => this.config,
+            getLogger: () => this,
+            emit: output => this.emitPrimitive(output)
         });
 
         // CLI processor lazy.
@@ -1836,14 +1847,16 @@ export class Logger {
         const format = `%c${headerLabel}`;
         const styles = [tableStyle];
 
-        // Emite el header vía el writer centralizado
-        this.writeOutput(format, 'info', styles, []);
-
-        // console.table no respeta outputMode — pero aún así queremos que
-        // los datos fluyan a los transports. Solución: serializa los datos
-        // como segundo argumento para que los transports observen un payload estructurado.
-        const additionalArgs = [data, ...(columns ? [columns] : [])];
-        if (this.config.outputMode !== 'silent') {
+        if (this.resolveStreamWriter()) {
+            const groupIndent = '  '.repeat(this.groupDepth);
+            this.writeOutput(groupIndent + format, 'info', styles, []);
+            const body = formatTablePlain(data, columns)
+                .split('\n')
+                .map(line => groupIndent + line)
+                .join('\n');
+            this.writeOutput(body, 'info', [], []);
+        } else if (this.config.outputMode !== 'silent') {
+            this.writeOutput(format, 'info', styles, []);
             if (columns) {
                 console.table(data, columns);
             } else {
@@ -1889,7 +1902,9 @@ export class Logger {
 
         const format = `%c📁 ${label}`;
 
-        if (this.config.outputMode !== 'silent') {
+        if (this.resolveStreamWriter()) {
+            this.writeOutput('  '.repeat(this.groupDepth) + format, 'info', [groupStyle], []);
+        } else if (this.config.outputMode !== 'silent') {
             if (collapsed) {
                 console.groupCollapsed(format, groupStyle);
             } else {
@@ -1927,7 +1942,7 @@ export class Logger {
     groupEnd(): void {
         if (this.groupDepth > 0) {
             this.groupDepth--;
-            if (this.config.outputMode !== 'silent') {
+            if (!this.resolveStreamWriter() && this.config.outputMode !== 'silent') {
                 console.groupEnd();
             }
             const prefix = this.getEffectivePrefix();
@@ -2267,6 +2282,30 @@ export class Logger {
     // ===== OUTPUT WRITER SYSTEM =====
 
     /**
+     * Devuelve el writer de texto plano del modo actual: el `outputWriter` en
+     * `custom`, uno a `process.stderr` en `stderr`, y `undefined` cuando el
+     * output va a la consola (o no va a ninguna parte).
+     */
+    private resolveStreamWriter(): OutputWriter | undefined {
+        const mode = this.config.outputMode ?? 'console';
+        if (mode === 'custom') return this.config.outputWriter;
+        if (mode === 'stderr') return STDERR_WRITER;
+        return undefined;
+    }
+
+    /**
+     * Destino de las primitivas CLI (step, header, box…): el writer del modo
+     * si lo hay, y si no `process.stderr`, como siempre.
+     */
+    private emitPrimitive(output: string): void {
+        if (this.resolveStreamWriter()) {
+            this.writeOutput(output, 'info', [], []);
+            return;
+        }
+        process.stderr.write(output + '\n');
+    }
+
+    /**
      * Escribe output formateado al destino configurado.
      * Respeta la configuración `outputMode` para output a consola, silencioso o custom.
      *
@@ -2284,17 +2323,18 @@ export class Logger {
     ): void {
         const mode = this.config.outputMode ?? 'console';
 
-        // Silent mode: sin output
         if (mode === 'silent') {
             return;
         }
 
-        // Custom mode: usa el writer configurado
-        if (mode === 'custom' && this.config.outputWriter) {
-            const fullMessage = additionalArgs.length > 0
-                ? `${message} ${additionalArgs.map(a => String(a)).join(' ')}`
+        const writer = this.resolveStreamWriter();
+        if (writer) {
+            const joined = additionalArgs.length > 0
+                ? `${message.replace(/\n$/, '')} ${additionalArgs.map(describeLogValue).join(' ')}`
                 : message;
-            this.config.outputWriter.write(fullMessage, level, styles);
+            const unstyled = joined.replaceAll('%c', '');
+            const text = this.config.enableColors ? unstyled : stripAnsi(unstyled);
+            writer.write(text, level, styles);
             return;
         }
 

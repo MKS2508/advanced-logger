@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.21.0] - 2026-12-13
+
+### ✨ Added
+
+- **`outputMode: 'stderr'`** — todo el output en texto plano a `process.stderr`, ni un byte en stdout. Pensado para servidores MCP por stdio y CLIs cuyo stdout es un protocolo; equivale a `'custom'` con un writer a stderr.
+- `OutputMode` y `OutputWriter` se exportan como tipos desde la entrada principal.
+
+### 🐛 Fixed
+
+- **`table()`, `group()` y `groupEnd()` respetan `outputMode: 'custom'`.** Seguían llamando a `console.table`/`console.group`/`console.groupEnd` y escribían en stdout. Ahora la tabla sale por el writer con `formatTablePlain` y el grupo como una línea más la indentación de los logs que contiene.
+- En `'custom'`/`'stderr'` el writer ya no recibe el `%c` literal (cabecera de `table()`, `time()`/`timeEnd()`, banners de tema) y, con `enableColors: false`, tampoco códigos ANSI.
+- Los argumentos extra de un log en modo `'custom'` se describen como en el resto del logger (JSON acotado, `code: message`) en vez de `[object Object]`.
+- El `TerminalBridge` lee la config viva del logger: un `updateConfig({ outputMode })` posterior a la construcción ya se ve en `spinner()`.
+
+### ⚠️ Migración
+
+- Con `outputMode: 'custom'`, las primitivas CLI (`step`, `header`, `box`, `cliTable`…) llegan al `outputWriter` en vez de ir directas a `process.stderr`, y `logger.spinner()` devuelve el `NoopSpinner`.
+
 ## [0.20.0] - 2026-12-09
 
 ### ✨ Added

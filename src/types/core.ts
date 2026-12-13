@@ -113,14 +113,20 @@ export type OutputFormat = 'auto' | 'plain' | 'ansi' | 'build' | 'ci';
 
 /**
  * Modos de output para controlar dónde se escriben los logs.
- * @typedef {'console' | 'silent' | 'custom'} OutputMode
+ * @typedef {'console' | 'silent' | 'custom' | 'stderr'} OutputMode
  *
  * @description
  * - console: Output estándar vía `console.log` (default)
  * - silent: Sin output
  * - custom: Usa un `OutputWriter` custom para escenarios avanzados
+ * - stderr: Todo el output en texto plano a `process.stderr`, ni un byte en
+ *   stdout (servidores MCP por stdio, CLIs cuyo stdout es un protocolo)
+ *
+ * En `custom` y `stderr` todo pasa por el writer, `table`/`group` y las
+ * primitivas CLI incluidas: sin marcadores `%c` y, con `enableColors: false`,
+ * sin códigos ANSI.
  */
-export type OutputMode = 'console' | 'silent' | 'custom';
+export type OutputMode = 'console' | 'silent' | 'custom' | 'stderr';
 
 /**
  * Interfaz de output writer custom para redirigir el output de logs.
@@ -197,7 +203,7 @@ export interface LoggerConfig {
     bufferSize?: number;
     autoDetectTheme?: boolean;
     outputFormat?: OutputFormat;
-    /** Modo de output: 'console' (default), 'silent' o 'custom'. */
+    /** Modo de output: 'console' (default), 'silent', 'custom' o 'stderr'. */
     outputMode?: OutputMode;
     /** Writer custom cuando outputMode es 'custom'. */
     outputWriter?: OutputWriter;
