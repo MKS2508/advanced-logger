@@ -240,6 +240,8 @@ s.succeed('All green');     // logger.success('All green')
 
 `NoopSpinner` **no** toca el `outputMode` del logger — no hay animación que proteger.
 
+Con `outputMode: 'stderr'` o `'custom'`, `logger.spinner(...)` también devuelve el `NoopSpinner`, y `step`, `header`, `divider`, `blank`, `box` y `cliTable` escriben por el writer del modo en vez de directo a `process.stderr`.
+
 ### Server fallback
 
 Cuando `outputMode: 'json'` o fuera de TTY, los primitives visuales (arte ASCII, animaciones) no tienen sentido. `ServerFallback` los degrada a `logger.info(JSON.stringify(...))` o no-ops, según el método:

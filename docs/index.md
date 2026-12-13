@@ -96,6 +96,8 @@ logger.setVerbosity('warn');    // solo warn, error, critical
 logger.setVerbosity('silent');  // nada
 ```
 
+Para un proceso cuyo stdout es un protocolo (servidor MCP por stdio), `new Logger({ outputMode: 'stderr' })` saca todo el output, `table()` y `group()` incluidos, por stderr en texto plano. Con `outputMode: 'custom'` lo recibe tu `outputWriter`.
+
 `success()` emite a **INFO severity** (con styling de success y `tag: 'success'` en el record, para que transports distingan success de info genérico).
 
 ## 📚 Documentación
